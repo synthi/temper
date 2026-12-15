@@ -1,0 +1,22 @@
+// minimal stand-in for norns' CroneEngine, for desktop testing
+CroneEngine {
+	var <context, <commands, <polls, <>ready = false;
+	*new { arg context, doneCallback;
+		^super.new.initCroneStub(context, doneCallback);
+	}
+	initCroneStub { arg ctx, cb;
+		context = ctx;
+		commands = IdentityDictionary.new;
+		polls = IdentityDictionary.new;
+		Routine {
+			this.alloc;
+			ready = true;
+			cb.value(this);
+		}.play;
+	}
+	addCommand { arg name, format, func; commands[name.asSymbol] = func; }
+	addPoll { arg name, func; polls[name.asSymbol] = func; }
+	cmd { arg name ... args; commands[name].value([name] ++ args); }
+	alloc {}
+	free {}
+}
