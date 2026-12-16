@@ -6,9 +6,16 @@ It is an independent re-imagining of the workflow described in the Chase Bliss M
 
 ## Install
 
-1. Copy this folder to `dust/code/temper/`.
-2. Run **SYSTEM > RESTART** once, so SuperCollider compiles `lib/Engine_Temper.sc`.
-3. Select `temper` from the script list.
+On maiden, run:
+
+```sh
+;install https://github.com/glassgarden/temper
+```
+
+or manually install by copying the repository to your `dust/code` folder.
+
+1. Run **SYSTEM > RESTART** once, so SuperCollider compiles `lib/Engine_Temper.sc`.
+2. Select `temper` from the script list.
 
 temper mutes the system **monitor** level while it runs, because the engine supplies the dry signal itself (for MIX and DRY KILL). Your previous monitor level comes back when you leave the script.
 
