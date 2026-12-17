@@ -5,14 +5,22 @@
 #
 # 1. lib/dsp.lua unit tests                     (needs: lua)
 # 2. script harness on real norns v2.9.4 params  (needs: the norns checkout argument)
-# 3. engine compile + render + behaviour checks  (needs: sclang, scsynth, jackd, python3)
+# 3. fx mod: lib/mod.lua + the mods page against the fx frameworks (needs: the norns
+#    checkout, and fx mod checkouts: FX_RACK (vehka/fx v2, default ../fx-vehka-v2) and/or
+#    FX_V1 (sonocircuit fork of sixolet/fx, default ../fx); missing ones are skipped)
+# 4. engine compile + render + behaviour checks  (needs: sclang, scsynth, jackd, python3)
+# 5. fx unit: mapping parity with lib/dsp.lua, NRT render + checks, inside the rack and v1
 #
 # The SC tests boot scsynth on a JACK "dummy" driver (started here if no JACK
 # server is running) and talk to it over TCP: some sandboxes drop large UDP
-# packets, which silently loses SynthDefs.
+# packets, which silently loses SynthDefs. The fx unit's renders are NRT.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 NORNS=${1:-}
+FX_RACK=${FX_RACK:-$HERE/../fx-vehka-v2}
+FX_V1=${FX_V1:-$HERE/../fx}
+if [ -d "$FX_RACK" ]; then FX_RACK=$(cd "$FX_RACK" && pwd); fi
+if [ -d "$FX_V1" ]; then FX_V1=$(cd "$FX_V1" && pwd); fi
 WORK=$(mktemp -d)
 JACK_PID=
 cleanup() { if [ -n "$JACK_PID" ]; then kill "$JACK_PID" 2>/dev/null || true; fi; rm -rf "$WORK"; }
@@ -26,6 +34,15 @@ if [ -n "$NORNS" ]; then
   mkdir -p "$WORK/norns"
   git -C "$NORNS" archive v2.9.4 lua | tar -x -C "$WORK/norns"
   lua "$HERE/test/harness.lua" "$WORK/norns" "$HERE"
+  for kind in rack v1; do
+    if [ "$kind" = rack ]; then fx="$FX_RACK"; want=lib/core.lua; else fx="$FX_V1"; want=lib/fx.lua; fi
+    if [ -f "$fx/$want" ]; then
+      echo "== fx mod ($kind): lib/mod.lua + mods page against $fx"
+      lua "$HERE/test/mod_harness.lua" "$WORK/norns" "$HERE" "$fx" "$kind" | grep -v "^pset\|clobber"
+    else
+      echo "== fx mod ($kind): no checkout at $fx, skipped"
+    fi
+  done
 else
   echo "== script harness skipped (pass a norns checkout to run it)"
 fi
@@ -37,7 +54,7 @@ fi
 
 echo "== engine compile"
 mkdir -p "$WORK/classes"
-cp "$HERE/lib/Engine_Temper.sc" "$WORK/classes/"
+cp "$HERE/lib/Engine_Temper.sc" "$HERE/lib/FxTemper.sc" "$WORK/classes/"
 # the stub ships as .sc.txt: norns compiles every .sc under dust/, and a second
 # CroneEngine class there breaks SuperCollider startup for all engines
 cp "$HERE/test/sc/CroneEngineStub.sc.txt" "$WORK/classes/CroneEngineStub.sc"
@@ -72,4 +89,49 @@ python3 -I "$HERE/test/sc/analyze.py" "$WORK/out.wav"
 echo "== engine behaviour checks"
 timeout 150 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_behaviour.scd" "$WORK" 2>&1 | grep -E "^M " > "$WORK/marks.txt"
 python3 -I "$HERE/test/sc/behaviour_checks.py" "$WORK/beh.wav" "$WORK/marks.txt"
+echo "== fx unit: mapping parity with lib/dsp.lua"
+timeout 60 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_map.scd" "$WORK/map.txt" 2>&1 | grep -q "MAP DONE" || { echo "map dump failed"; exit 1; }
+lua "$HERE/test/test_map.lua" "$HERE" "$WORK/map.txt"
+
+echo "== fx unit: NRT render + checks"
+out=$(timeout 120 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_fx.scd" "$WORK" 2>&1 || true)
+echo "$out" | grep -E "^(OK|FAIL) " || true
+echo "$out" | grep -q "FX CHECKS PASSED" || { echo "$out" | grep -E "ERROR" | head; exit 1; }
+python3 -I "$HERE/test/sc/fx_checks.py" "$WORK/fx.wav"
+
+# the fx frameworks' classes compiled beside ours, as on a norns with the fx mod installed
+fx_conf() { # $1 = name, $2.. = class files
+  local name=$1; shift
+  mkdir -p "$WORK/$name"
+  cp "$@" "$WORK/$name/"
+  printf 'includePaths:\n  - %s\n  - %s\nexcludePaths: []\npostInlineWarnings: false\n' "$WORK/classes" "$WORK/$name" > "$WORK/conf_$name.yaml"
+}
+if [ -f "$FX_RACK/lib/FxUnit.sc" ]; then
+  echo "== fx unit in the vehka/fx rack: native unit, wrapped def, NRT render"
+  fx_conf rack "$FX_RACK"/lib/*.sc
+  out=$(timeout 120 sclang -l "$WORK/conf_rack.yaml" "$HERE/test/sc/test_fx_rack.scd" "$WORK" 2>&1 || true)
+  echo "$out" | grep -E "^(OK|FAIL) " || true
+  echo "$out" | grep -q "FX RACK CHECKS PASSED" || { echo "$out" | grep -E "ERROR" | head; exit 1; }
+  python3 -I "$HERE/test/sc/rack_checks.py" "$WORK/fx_rack.wav"
+else
+  echo "== fx unit in the vehka/fx rack: no checkout at $FX_RACK, skipped"
+fi
+if [ -f "$FX_V1/lib/setup.sc" ]; then
+  mkdir -p "$WORK/v1_original_src"
+  git -C "$FX_V1" archive upstream/main lib 2>/dev/null | tar -x -C "$WORK/v1_original_src" --strip-components=1 || true
+  for v in fork original; do
+    if [ "$v" = original ]; then
+      ls "$WORK/v1_original_src"/*.sc >/dev/null 2>&1 || { echo "== fx unit, v1 original: no upstream/main in $FX_V1, skipped"; continue; }
+      fx_conf v1_original "$WORK/v1_original_src"/*.sc
+    else
+      fx_conf v1_fork "$FX_V1"/lib/*.sc
+    fi
+    echo "== fx unit, v1 framework ($v): registration, slots, /set"
+    out=$(timeout 60 sclang -l "$WORK/conf_v1_$v.yaml" "$HERE/test/sc/test_fx_v1.scd" "$v" 2>&1 || true)
+    echo "$out" | grep -E "^(OK|FAIL) " || true
+    echo "$out" | grep -q "FX V1 CHECKS PASSED" || { echo "$out" | grep -E "ERROR" | head; exit 1; }
+  done
+else
+  echo "== fx unit, v1 framework: no checkout at $FX_V1, skipped"
+fi
 echo "== all tests passed"

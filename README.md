@@ -17,7 +17,7 @@ or manually install by copying the repository to your `dust/code` folder.
 1. Run **SYSTEM > RESTART** once, so SuperCollider compiles `lib/Engine_Temper.sc`.
 2. Select `temper` from the script list.
 
-temper mutes the system **monitor** level while it runs, because the engine supplies the dry signal itself (for MIX and DRY KILL). Your previous monitor level comes back when you leave the script.
+temper mutes the system input **monitor** while it runs, because the engine supplies the dry signal itself (for MIX and DRY KILL). It doesn't change your saved monitor setting, and the monitor comes back when you leave the script.
 
 ## Concept
 
@@ -109,12 +109,43 @@ Every control is a norns param (`PARAMS > temper`), so all of them can be MIDI-m
 - Loading a file while the input is set to _jack_ switches the input to _file_.
 - Turn on MISO for a mono instrument in the left input.
 
+## As an effect for other scripts (fx mod)
+
+temper also works as an effect in the [fx mod](https://github.com/sixolet/fx). The wet channel and the micro-looper can then sit on any script's output (insert) or on its send A or B. It works with the vehka/fx rack and with the v1 frameworks (sixolet/fx and the sonocircuit fork).
+
+1. Install the fx mod in `dust/code/fx`.
+2. Enable both **fx** and **temper** in **SYSTEM > MODS**, then run **SYSTEM > RESTART**.
+3. Load any script. The effect's params are in its PARAMS menu, in the **fx temper** group, and on the **SYSTEM > MODS > TEMPER** page.
+
+The MODS page draws the script's own pages: WET, LOOP, CLOCK, RAMP, HIDDEN and DIPS.
+
+| Control | Action |
+| --- | --- |
+| E2 | walk through every control, page by page; the selected one is bright |
+| E3 | change the selected control |
+| K3 on WET | tap = wet on/off, hold = freeze |
+| K3 on LOOP | tap = play/listen, hold = overdub |
+| K3 on DIPS | flip the selected switch |
+| K2 | back |
+
+The page opens on **slot** (on the CLOCK page) while the effect isn't placed yet: choose _insert_, _send a_ or _send b_ there. LATCH makes K3 holds toggle.
+
+How the effect differs from the script:
+
+- **MIX is the fx mod's dry/wet.** On a send it has no dry/wet (the page shows _send_), and the send level sets the amount. Set the dry/wet to 100% for DRY KILL.
+- **The wet channel starts on**, so the effect is audible as soon as it is placed.
+- There's no file or jack source: the effect processes the script's audio. MISO still turns a mono left channel into stereo.
+- The MIX ramp target doesn't exist, because MIX belongs to the fx mod. The other five targets work, and ramping runs inside SuperCollider.
+- The effect has one copy (one set of loop and delay buffers).
+- **CPU.** The effect runs all three wet modes at once, so it can switch between them without losing anything. Measured on a computer, it needs roughly twice the CPU of the temper script. Check the CPU meter on your norns before stacking it with other effects.
+
 ## Files
 
 - `temper.lua`: params, controls, ramping, engine sync
 - `lib/dsp.lua`: pure knob → DSP mapping (unit-testable)
 - `lib/screens.lua`: all drawing
-- `lib/Engine_Temper.sc`: the SuperCollider engine
+- `lib/Engine_Temper.sc`: the SuperCollider engine; its class methods hold the DSP, shared with the fx mod effect
+- `lib/FxTemper.sc`, `lib/mod.lua`, `lib/mod_menu.lua`: the fx mod effect and its SYSTEM > MODS page
 - `test/`: desktop tests. norns' script browser ignores folders named `test`.
 
 ## Testing on a computer
@@ -123,7 +154,7 @@ Every control is a norns param (`PARAMS > temper`), so all of them can be MIDI-m
 test/run_tests.sh path/to/norns-checkout
 ```
 
-The runner does three things:
+The runner does these things:
 
 - Unit-tests `lib/dsp.lua`.
 - Runs `temper.lua` against the real norns v2.9.4 params code, with a stubbed screen, engine and clock. It goes through init, every page (normal and alt), the encoders, the footswitch taps, holds and latches, routing, ramping, file loading and cleanup.
@@ -131,5 +162,9 @@ The runner does three things:
   - frozen delay, reverb and slip hold their level;
   - halving the clock drops a stored loop exactly one octave;
   - the loop period equals the loop length divided by the sample rate.
+- Tests the fx mod effect against checkouts of the fx mod beside this one (`../fx-vehka-v2` for the rack, `../fx` for v1; set `FX_RACK` or `FX_V1` for other locations, and missing ones are skipped):
+  - `lib/mod.lua` and the MODS page run against the real framework Lua. They're checked for the params, the defaults the synth expects, the slot, every control on every page, and the K3 footswitches.
+  - SuperCollider checks that its knob mapping matches `lib/dsp.lua` value for value, and renders the effect offline (freeze, every mode, loop pitch at half clock).
+  - It also runs the effect inside the rack's wrapper and in both v1 frameworks.
 
 To preview the screen layout on a computer, `test/render_pages.lua` draws every page with an approximate font and `test/render_sheet.py` combines them into a PNG.

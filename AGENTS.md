@@ -11,6 +11,8 @@ User-facing docs are in [README.md](README.md).
 - **Micro-looper:** always listening, with env, tape and stretch modes.
 - **CLOCK:** one global control that sets the virtual sample rate of every buffer process.
 
+It also ships as an **fx mod effect** (`lib/mod.lua`, `lib/FxTemper.sc`): the same sound as an insert or send for any script, with a SYSTEM > MODS page that reuses the script's screens.
+
 Ground rules:
 
 - **No pedal to compare against.** The owner doesn't have one, so behavior follows the manual's descriptions and gets tuned by ear. There's nothing to A/B against.
@@ -24,8 +26,11 @@ Ground rules:
 | --- | --- |
 | `temper.lua` | entry script: params, keys/encoders, ramping, polls, engine sync (`apply()`), waveform history, UI clock |
 | `lib/dsp.lua` | **pure** knob → engine-value mapping. No norns globals, so plain Lua can test it. All musical math lives here |
-| `lib/screens.lua` | all drawing; receives a `view()` table and never changes state |
-| `lib/Engine_Temper.sc` | the `Engine_Temper` CroneEngine. It must stay the **only** `.sc` file in the project |
+| `lib/screens.lua` | all drawing; receives a `view()` table and never changes state. Used by the script and the mods page |
+| `lib/Engine_Temper.sc` | the `Engine_Temper` CroneEngine. Its **class methods hold all the DSP** (looper, reverb, delay, slip, `wetFront`, `fxOut`, `tame`, `sel2`); the engine's SynthDefs and the fx unit both call them |
+| `lib/FxTemper.sc` | the fx mod unit: SC twin of `dsp.lua` (`*map` functions), in-synth ramping, the single-synth graph, rack registration, v1 plugin interface |
+| `lib/mod.lua` | the fx mod's Lua side: the param declaration (`DECL`), rack or v1 registration |
+| `lib/mod_menu.lua` | the SYSTEM > MODS > TEMPER page: builds a `view()` for `screens.lua` from the `fx_temper_*` params and telemetry |
 | `test/` | desktop tests and tools. norns' script browser skips folders named exactly `test` |
 | `README.md` | user docs: concept, controls, pages, options, testing |
 
@@ -132,7 +137,7 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 
 **Encoders on binaries** go through `delta()`, which sets the value by turn direction. A plain `params:delta` on a binary toggles on every detent.
 
-**Monitor.** `init` sets the system `monitor_level` to 0, because the engine supplies the dry signal. `cleanup` restores it.
+**Monitor.** `init` mutes the input monitor with `audio.level_monitor(0)`, because the engine supplies the dry signal. `cleanup` sets it back from `params:get('monitor_level')`. Never `params:set`/`set_raw('monitor_level')`: that writes the user's saved system mix (lesson from shallows/wilco).
 
 **Waveform display.**
 
@@ -140,9 +145,53 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - On engage, `history_wave(loopLen)` rebuilds exactly what the looper holds.
 - Overdub updates columns as it goes.
 
+### fx mod effect (`lib/FxTemper.sc`, `lib/mod.lua`, `lib/mod_menu.lua`)
+
+Built on the lessons of `../shallows` and `../wilco` (read their AGENTS.md before changing this). The owner's norns runs the **vehka/fx rack** (v2; checkout `../fx-vehka-v2`). The v1 frameworks (sixolet/fx and the sonocircuit fork, `../fx`) are supported too.
+
+**SC side.**
+
+- `FxTemper` never inherits from `FxBase` and never names `FxSetup`/`FxUnit` directly: it looks them up with `\Name.asClass`, because norns compiles every `.sc` under dust whether the mod is enabled or not.
+- Rack: `FxUnit.register(\temper, {|in| FxTemper.unit(in)}, (title:, tail: 2, instances: 1))`. The rack wraps it with dry/wet (`fx_temper_mix`), bypass and fades. In a send chain the mix is 1.
+- v1: duck-typed `addSynthdefs`/`listenOSC`/`handleSlot`, copied from wilco.
+- **One synth.** A unit is a single SynthDef, so:
+  - all three wet modes run at once, on separate buffers. The unselected modes get no input, no feedback and no freeze, so they empty, as the engine's mode switch zeroes its buffer;
+  - the listen path (what the bypassed looper records) goes through `LocalIn`/`LocalOut`, one block late as in the engine.
+- **Buffers** are real `Buffer`s that sclang allocates once the server runs (`FxRack.do` on the rack, `addSynthdefs` on v1). Their numbers go to the synth as controls (`loopBuf`, `revBuf`, `dlyBuf`, `slipBuf`, default -1). Not `LocalBuf`: about 4.5 MB would come out of scsynth's real-time pool, which norns leaves at the default 8 MB for every unit. One set of buffers, so `instances: 1`.
+- **Controls are the raw Lua param values**: knobs 0..1, options 1-based, binaries 0/1. `FxTemper.rackDefaults` holds their defaults.
+  - The `*map` class methods are the SC twin of `lib/dsp.lua`. They work on Floats and UGens through `sel`/`pick`.
+  - `test_map.scd` + `test_map.lua` check every function against dsp.lua over a grid of 3706 values. **Change both together.**
+- **Ramping runs in the synth** (`*ramp`): a bounce LFO, or a one-shot when the effect goes from fully off to on. There are five targets: MIX is the rack's, so it can't be a target.
+- **Telemetry:** a `\tele` control. While it's on, `SendReply` sends 30/s: pos, gate, ring, in, wet, loop, listen, ramp phase, ramp value, rate. `*relay` (made in `StartUp.add`, `.fix`) forwards it to matron as `/fx_temper/tele`.
+
+**Lua side.**
+
+- `mod.lua` registers the MODS page even when fx is missing, so the page can say why.
+- With the rack, `Fx.register{name='temper', params=DECL}` makes the params `fx_temper_<id>`, and the rack sends raw values with `/fx/set temper <id> <value>`. On v1 we add the same params in a `script_post_init` hook.
+- **Keep `DECL` ids, option orders and defaults stable** (PSET/PMAP). The defaults must equal `FxTemper.rackDefaults`; the mod harness checks this.
+- Differences from the script:
+  - MIX = the rack's dry/wet, and DRY KILL = dry/wet at 100%, so there's no DRY KILL dip;
+  - `wet_on` defaults to 1;
+  - no file/jack source; MISO is kept;
+  - `latch` is used only by the page's K3.
+
+**Mods page** (`mod_menu.lua`):
+
+- It feeds `screens.lua` a `view()` whose accessors map `tm_x` to `fx_temper_x` (`tm_mix` to the rack's or v1's dry/wet param).
+- E1 belongs to the system menu, so:
+  - E2 walks a flat `ITEMS` list across pages (alt items show the alt layer);
+  - E3 edits the selected item;
+  - K3 is the page's footswitch (WET: wet/freeze; LOOP: loop/dub; DIPS: flip);
+  - K2 goes back.
+- `view.focus` dims everything except the selected control.
+- It chains `osc.event` while open and restores it on close. Telemetry is on only while the page is open.
+- With slot none, the page opens on the slot item (shown on the CLOCK page in place of the routing name).
+
+**CPU** (NRT on this machine, 240 s, empty baseline subtracted): looper 1.15 s, reverb 1.2, slip 0.72, delay 0.34; the whole unit 4.3, against wilco's unit at 1.3. wilco costs about 10 points on a Pi 3B (rack base about 15.5%), so expect roughly 30+ points. This hasn't been measured on the device. If it's too heavy, the first candidates are the two unselected wet modes; skipping them would need helper synths outside the rack's single node.
+
 ### Screens (`lib/screens.lua`)
 
-Pages: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE.
+Pages: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE. The mods page uses all of them except SOURCE.
 
 - **Header:** page name plus a subtitle, page dots and "ALT".
 - **Footer:** the WET and LOOP "LEDs".
@@ -152,6 +201,7 @@ Pages: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE.
 Rules learned the hard way:
 
 - **Never call `string.format('%d', x)` with a computed float.** Lua 5.3 raises "no integer representation" (0.57*100). Use `pct()` or `math.floor(x + 0.5)`. This froze the script on the device.
+- **Circles:** `dot()` moves the pen to `(x + r, y)` before `screen.circle`, or cairo joins the current point to the arc with a stray line (lesson from shallows/wilco).
 - **Use the pixel-exact helpers** `frame()`, `diag()` and `text_mid()` for small precise shapes:
   - Cairo strokes at whole-pixel coordinates can round a pixel either way.
   - Non-45° short lines look crooked.
@@ -163,7 +213,7 @@ Rules learned the hard way:
 test/run_tests.sh ../norns
 ```
 
-The runner has three stages:
+The runner's stages:
 
 1. **`test/test_dsp.lua`:** unit tests for `lib/dsp.lua`.
 2. **`test/harness.lua`:** runs `temper.lua` against the **real** v2.9.4 paramset and controlspec code, exported with `git archive`. Screen, engine, clock and poll are stubs:
@@ -182,6 +232,26 @@ The runner has three stages:
      - the loop period equals loopLen/48000;
      - frozen slip pitch is correct (spectral peak; zero-crossing counts are fooled by overlapping grains).
    - Node count returns to its baseline after `free`.
+4. **fx mod effect.** It needs fx checkouts: `FX_RACK` (default `../fx-vehka-v2`) and `FX_V1` (default `../fx`; its `upstream/main` is sixolet's original). Missing checkouts are skipped.
+   - `test/mod_harness.lua <core> <proj> <fx> rack|v1 [preview dir]` loads `lib/mod.lua` against the real framework Lua. It checks:
+     - every param exists, and its default equals `FxTemper.rackDefaults` (parsed from the .sc);
+     - raw `/fx/set` values;
+     - the slot from the page;
+     - every control on every page, both ways;
+     - K3 tap, hold and latch on WET and LOOP;
+     - telemetry on and off, and `osc.event` chaining.
+
+     With a preview dir it writes PGMs through `test/raster_screen.lua`.
+   - `test_map.scd` + `test/test_map.lua`: the mapping parity described above.
+   - `test_fx.scd` + `fx_checks.py`: an NRT render of `FxTemper.unit`, checking:
+     - no NaN, peak below 1;
+     - each mode sounds;
+     - reverb freeze holds (1.5 s windows: the frozen taps beat slowly, so 1 s windows read as a fade);
+     - the listening looper is silent;
+     - loop pitch 440 Hz, then 220 Hz at clock 0.8;
+     - everything on at once.
+   - `test_fx_rack.scd` + `rack_checks.py`: native-unit registration and the def inside the rack's wrapper, rendered at dry/wet 0.5.
+   - `test_fx_v1.scd`: registration, slots and `/set` on the fork and on the original.
 
 **Layout preview.** This renders every page, normal and alt, using an approximate 3×5 font with text advance about 4 px. The real font is a little wider, so leave margin.
 
@@ -218,7 +288,16 @@ All on 2026-12-15:
    - RAMP: the target labels collided with the wave text.
    - LOOP: the status text sat under the playhead.
 
+6. **On 2026-12-17: the fx mod version**, built on the lessons of shallows and wilco.
+   - The engine's DSP moved into class methods, so the script and the fx unit share one copy. The render and behaviour numbers were unchanged.
+   - The monitor is now muted with `audio.level_monitor`.
+   - `dot()` moves the pen before drawing the circle.
+   - `screens.lua` gained `v.focus`, `v.slot`, `v.mix_note` and `v.dip_split` for the mods page.
+   - Tried and reverted: rounding the reverb's feedback delays to whole samples. A "freeze fades" reading turned out to be slow beating between the modulated taps.
+
 ## Open items / ideas
+
+- **fx effect on hardware:** untested. Check its CPU in the rack, the MODS page feel (E2 walking order, K3 footswitches) and the buffer allocation on boot. The buffers are allocated when the rack first builds; if the rack is rebuilt after a server reboot, check that they come back.
 
 - The owner is still testing on hardware. Expect more layout and sound feedback.
 - **CPU on the norns Pi** hasn't been measured. If it xruns, the first candidate is the looper, which runs all three mode readers at once. Others: the reverb's 10 stereo taps plus two allpass chains, then interpolation choices.
@@ -230,9 +309,11 @@ All on 2026-12-15:
 - **Where changes go:**
   - Mapping and math: `lib/dsp.lua`, with a unit test in `test/test_dsp.lua`.
   - Drawing: `lib/screens.lua`, checked with the renderer.
-  - DSP: the engine, with a behavior check where possible.
+  - DSP: the engine's class methods, with a behavior check where possible. They are shared with the fx unit, so run the fx checks too.
+  - A mapping change in `dsp.lua` needs the same change in `FxTemper`'s `*map` functions; the parity test fails otherwise.
 - **Testing:** run `test/run_tests.sh ../norns` before handing changes over.
 - **What to copy to the device after a change:**
   - Lua-only changes: copy the files and reload the script.
-  - Engine changes: run SYSTEM > RESTART on norns.
+  - Engine or `FxTemper.sc` changes: run SYSTEM > RESTART on norns.
+  - Using the fx effect: enable **fx** and **temper** in SYSTEM > MODS, then restart.
 - **When something fails on the device,** ask for the `journalctl` / maiden log.

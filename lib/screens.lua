@@ -1,6 +1,13 @@
 -- temper/lib/screens.lua
 -- Drawing for every page. Each function receives a `v` view table built by
--- temper.lua (derived values + accessors); nothing here changes state.
+-- temper.lua or by the fx mod's page (lib/mod_menu.lua): derived values and
+-- accessors; nothing here changes state.
+--
+-- Optional view fields, used by the mods page:
+--   v.focus    the selected control (a tm_ id, or 'slot'): it is drawn bright and
+--              the others dim. nil (the script) draws every control bright
+--   v.slot     the fx slot's name, shown on the CLOCK page
+--   v.mix_note replaces the MIX value (a send has no dry/wet)
 
 local S = {}
 
@@ -40,11 +47,17 @@ local function rect(x, y, w, h, lvl, fill)
   if fill then screen.fill() else screen.stroke() end
 end
 
+-- a filled circle. Move the pen to the arc's start first: cairo otherwise
+-- joins the current point to the arc with a stray line
 local function dot(x, y, r, lvl)
   screen.level(lvl or 15)
+  screen.move(x + r, y)
   screen.circle(x, y, r)
   screen.fill()
 end
+
+-- is the control `id` bright? (all of them unless something has focus)
+local function hi(v, id) return v.focus == nil or v.focus == id end
 
 local function fmt_sec(s)
   if s < 1 then return string.format('%dms', math.floor(s * 1000 + 0.5)) end
@@ -81,9 +94,11 @@ end
 
 ------------------------------------------------------------------ chrome
 
-local function header(v, sub)
+local function header(v, sub, sub_id)
   text(1, 7, v.pages[v.page], 15)
-  if sub then text(screen.text_extents(v.pages[v.page]) + 5, 7, sub, 6) end
+  if sub then
+    text(screen.text_extents(v.pages[v.page]) + 5, 7, sub, (v.focus and v.focus == sub_id) and 15 or 6)
+  end
   for i = 1, #v.pages do
     local x = 128 - (#v.pages - i + 1) * 5
     rect(x, 2, 3, 3, i == v.page and 15 or 3, true)
@@ -209,7 +224,7 @@ end
 
 local function draw_wet(v)
   local m = v.wet_mode
-  header(v, v.D.WET_MODES[m])
+  header(v, v.D.WET_MODES[m], 'tm_wet_mode')
   if m == 1 then draw_reverb(v) elseif m == 2 then draw_delay(v) else draw_slip(v) end
   if v.on('tm_freeze') then text(4, 18, 'FROZEN', 15) elseif not v.on('tm_wet_on') then text(4, 18, 'bypassed', 3) end
 
@@ -224,11 +239,11 @@ local function draw_wet(v)
     t_lbl, m_lbl, m_val = 'WIN', 'SPEED', slip_label(v)
   end
   if v.alt then
-    knob_block(94, 20, v.get('tm_tone'), 'TONE', v.str('tm_tone'):gsub(' kHz', 'k'), true)
-    knob_block(94, 43, v.get('tm_width'), 'WIDTH', v.str('tm_width'), true)
+    knob_block(94, 20, v.get('tm_tone'), 'TONE', (v.str('tm_tone'):gsub(' kHz', 'k')), hi(v, 'tm_tone'))
+    knob_block(94, 43, v.get('tm_width'), 'WIDTH', v.str('tm_width'), hi(v, 'tm_width'))
   else
-    knob_block(94, 20, v.eff('tm_wet_time'), t_lbl, fmt_sec(tsec), true)
-    knob_block(94, 43, v.eff('tm_wet_modify'), m_lbl, m_val, true)
+    knob_block(94, 20, v.eff('tm_wet_time'), t_lbl, fmt_sec(tsec), hi(v, 'tm_wet_time'))
+    knob_block(94, 43, v.eff('tm_wet_modify'), m_lbl, m_val, hi(v, 'tm_wet_modify'))
   end
 end
 
@@ -289,7 +304,7 @@ local function loop_labels(v)
 end
 
 local function draw_loop(v)
-  header(v, v.D.LOOP_MODES[v.get('tm_loop_mode')])
+  header(v, v.D.LOOP_MODES[v.get('tm_loop_mode')], 'tm_loop_mode')
   draw_wave(v, 2, 35, 12)
   local status
   if not v.on('tm_loop_on') then status = 'listening ' .. fmt_sec(v.loop_sec)
@@ -299,12 +314,12 @@ local function draw_loop(v)
   if v.get('tm_loop_mode') == 1 and v.meters.gate > 0.5 then text_r(86, 18, 'ENV', 15) end
 
   if v.alt then
-    knob_block(94, 20, v.get('tm_fade'), 'FADE', v.str('tm_fade'), true)
-    knob_block(94, 43, v.get('tm_direct'), 'DIRCT', v.str('tm_direct'), true)
+    knob_block(94, 20, v.get('tm_fade'), 'FADE', v.str('tm_fade'), hi(v, 'tm_fade'))
+    knob_block(94, 43, v.get('tm_direct'), 'DIRCT', v.str('tm_direct'), hi(v, 'tm_direct'))
   else
     local l1, v1, l2, v2 = loop_labels(v)
-    knob_block(94, 20, v.eff('tm_loop_length'), l1, v1, true)
-    knob_block(94, 43, v.eff('tm_loop_modify'), l2, v2, true)
+    knob_block(94, 20, v.eff('tm_loop_length'), l1, v1, hi(v, 'tm_loop_length'))
+    knob_block(94, 43, v.eff('tm_loop_modify'), l2, v2, hi(v, 'tm_loop_modify'))
   end
 end
 
@@ -351,10 +366,10 @@ local function draw_routing(v, x, y)
 end
 
 -- centered knob with its label above and value below (CLOCK page column)
-local function knob_column(x, val, label, value)
-  text_c(x, 16, label, 15)
-  knob(x, 27, 7, val, true)
-  text_c(x, 43, value, 12)
+local function knob_column(x, val, label, value, lit)
+  text_c(x, 16, label, lit and 15 or 6)
+  knob(x, 27, 7, val, lit)
+  text_c(x, 43, value, lit and 12 or 5)
 end
 
 local function draw_clock(v)
@@ -362,7 +377,7 @@ local function draw_clock(v)
   -- left column: kHz, loop length, then the harmonised staircase
   local khz = v.khz < 10 and string.format('%.1f', v.khz) or string.format('%d', math.floor(v.khz + 0.5))
   screen.font_size(16)
-  text(2, 24, khz, 15)
+  text(2, 24, khz, hi(v, 'tm_clock') and 15 or 8)
   local kw = screen.text_extents(khz)
   screen.font_size(8)
   text(kw + 5, 24, 'kHz', 6)
@@ -382,17 +397,21 @@ local function draw_clock(v)
     line(x + 2, 36, x + 2, 52, 15)
   end
 
-  -- middle: routing (K1 + E1 changes it)
-  text(58, 16, v.D.ROUTINGS[v.get('tm_routing')], v.alt and 15 or 5)
+  -- middle: routing (K1 + E1 changes it), or the fx slot on the mods page
+  if v.slot and v.focus ~= 'tm_routing' then
+    text(58, 16, v.slot, v.focus == 'slot' and 15 or 5)
+  else
+    text(58, 16, v.D.ROUTINGS[v.get('tm_routing')], (v.alt and hi(v, 'tm_routing')) and 15 or 5)
+  end
   draw_routing(v, 58, 26)
 
   -- right: MIX, or BAL + loop length on the alt layer
   if v.alt then
     knob_column(112, v.get('tm_balance'), 'BAL',
-      (v.str('tm_balance'):gsub('loop ', 'L'):gsub('wet ', 'W')))
-    text_c(112, 52, v.on('tm_loop_half') and 'half' or 'full', 12)
+      (v.str('tm_balance'):gsub('loop ', 'L'):gsub('wet ', 'W')), hi(v, 'tm_balance'))
+    text_c(112, 52, v.on('tm_loop_half') and 'half' or 'full', hi(v, 'tm_loop_half') and 12 or 5)
   else
-    knob_column(112, v.eff('tm_mix'), 'MIX', pct(v.eff('tm_mix')))
+    knob_column(112, v.eff('tm_mix'), 'MIX', v.mix_note or pct(v.eff('tm_mix')), hi(v, 'tm_mix'))
     -- meters: in / wet / loop
     local m = v.meters
     for i, a in ipairs({m.inp, m.wet, m.loop}) do
@@ -439,12 +458,13 @@ local function draw_ramp(v)
   end
   if not any then text(2, 53, 'no targets: set them on DIPS', 4) end
 
+  local function lvl(id) return hi(v, id) and 15 or 6 end
   if v.alt then
-    text(76, 18, 'mode', 6) text(76, 26, bounce and 'bounce' or 'ramp', 15)
-    text(76, 35, 'sweep', 6) text(76, 43, v.str('tm_sweep'), 15)
+    text(76, 18, 'mode', 6) text(76, 26, bounce and 'bounce' or 'ramp', lvl('tm_bounce'))
+    text(76, 35, 'sweep', 6) text(76, 43, v.str('tm_sweep'), lvl('tm_sweep'))
   else
-    text(76, 18, 'period', 6) text(76, 26, v.str('tm_ramp_period'), 15)
-    text(76, 35, 'wave', 6) text(76, 43, v.str('tm_ramp_wave'), 15)
+    text(76, 18, 'period', 6) text(76, 26, v.str('tm_ramp_period'), lvl('tm_ramp_period'))
+    text(76, 35, 'wave', 6) text(76, 43, v.str('tm_ramp_wave'), lvl('tm_ramp_wave'))
   end
 end
 
@@ -485,8 +505,9 @@ local function draw_dips(v)
   text(4, 14, 'RAMP', 5)
   text(68, 14, 'CUSTOMIZE', 5)
   for i, d in ipairs(v.dips) do
-    local bank = i <= 8 and 0 or 1
-    local x = 4 + bank * 64 + ((i - 1) % 8) * 7
+    local split = v.dip_split or 8 -- switches in the left (ramp) bank
+    local bank = i <= split and 0 or 1
+    local x = 4 + bank * 64 + ((i - 1 - bank * split) % 8) * 7
     local y = 17
     local val
     if d.id == 'tm_sweep' then val = v.get(d.id) == 2 else val = v.on(d.id) end

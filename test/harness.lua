@@ -15,6 +15,9 @@ controlspec = require 'core/controlspec'
 local paramset = require 'core/paramset'
 params = paramset.new()
 params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'db', 0, 0, 'dB'))
+-- the input monitor's level as the script sets it (audio.level_monitor, never the param)
+local monitor = 1
+audio = {level_monitor = function(v) assert(v == v, 'monitor NaN'); monitor = v end}
 
 -- screen stub that validates argument types
 local draws = 0
@@ -99,7 +102,8 @@ for _, m in ipairs(sent) do seen[m[1] .. '.' .. tostring(m[2])] = m[3] end
 for _, k in ipairs({'all.rate', 'wet.timeFrames', 'loop.loopLen', 'mix.dryGain', 'src.jack', 'wet.active'}) do
   assert(seen[k] ~= nil, 'missing ' .. k)
 end
-assert(params:get_raw('monitor_level') == 0, 'monitor muted')
+assert(monitor == 0, 'monitor muted')
+assert(params:get('monitor_level') == 0, 'the system monitor param must not change')
 
 -- every page draws, normal and alt, with live meters
 local function feed(v)
@@ -237,7 +241,7 @@ print('file source ok')
 -- clear loop trigger, hidden list, dips
 params:set('tm_loop_clear', 1)
 cleanup()
-assert(params:get_raw('monitor_level') == 1 or params:get_raw('monitor_level') > 0, 'monitor restored')
+assert(math.abs(monitor - 1) < 1e-9, 'monitor restored to the system level (0 dB): ' .. monitor)
 print('cleanup ok')
 -- binary via encoder: direction sets, repeated detents don't flicker
 -- (core clears params between script loads; do the same before re-running init)

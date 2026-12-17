@@ -93,7 +93,6 @@ local sent = {}      -- last value sent per engine control, to skip redundant OS
 local screen_dirty = true
 local ui_clock
 local polls = {}
-local saved_monitor  -- system monitor level, restored on cleanup
 local last_draw_error
 
 ------------------------------------------------------------------ helpers
@@ -671,9 +670,10 @@ function init()
   add_params()
 
   -- the engine supplies the dry signal itself (for MIX and DRY KILL), so mute
-  -- the system monitor while temper runs; restored in cleanup
-  saved_monitor = params:get_raw('monitor_level')
-  params:set_raw('monitor_level', 0)
+  -- the system input monitor while temper runs. audio.level_monitor sets the
+  -- level without touching the monitor_level param, so the user's saved system
+  -- mix is never changed; cleanup puts that level back
+  audio.level_monitor(0)
 
   state.ready = true
   params:bang()
@@ -704,5 +704,7 @@ function cleanup()
   if ui_clock then clock.cancel(ui_clock); ui_clock = nil end
   for _, p in ipairs(polls) do p:stop() end
   polls = {}
-  if saved_monitor then params:set_raw('monitor_level', saved_monitor) end
+  -- core doesn't reset the input monitor between scripts: hand it back
+  local db = params.lookup['monitor_level'] and params:get('monitor_level') or norns.state.mix.monitor
+  audio.level_monitor(util.dbamp(db))
 end
