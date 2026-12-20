@@ -9,7 +9,8 @@
 #    checkout, and fx mod checkouts: FX_RACK (vehka/fx v2, default ../fx-vehka-v2) and/or
 #    FX_V1 (sonocircuit fork of sixolet/fx, default ../fx); missing ones are skipped)
 # 4. engine compile + render + behaviour checks  (needs: sclang, scsynth, jackd, python3)
-# 5. fx unit: mapping parity with lib/dsp.lua, NRT render + checks, inside the rack and v1
+# 5. fx unit: mapping parity with lib/dsp.lua, NRT render + checks, inside the rack and v1;
+#    in the rack also live (the wet-mode node's start, swap, pause and free)
 #
 # The SC tests boot scsynth on a JACK "dummy" driver (started here if no JACK
 # server is running) and talk to it over TCP: some sandboxes drop large UDP
@@ -113,6 +114,11 @@ if [ -f "$FX_RACK/lib/FxUnit.sc" ]; then
   echo "$out" | grep -E "^(OK|FAIL) " || true
   echo "$out" | grep -q "FX RACK CHECKS PASSED" || { echo "$out" | grep -E "ERROR" | head; exit 1; }
   python3 -I "$HERE/test/sc/rack_checks.py" "$WORK/fx_rack.wav"
+  # the wet-mode node's lifecycle needs a real server (the JACK one started above)
+  echo "== fx unit in the vehka/fx rack, live: the wet-mode node follows the unit"
+  out=$(QT_QPA_PLATFORM=offscreen timeout 150 sclang -l "$WORK/conf_rack.yaml" "$HERE/test/sc/test_fx_rack_live.scd" 2>&1 || true)
+  grep -E "^(OK|FAIL) " <<<"$out" || true
+  grep -q "LIVE CHECKS PASSED" <<<"$out" || { grep -E "ERROR|LIVE" <<<"$out" | head; exit 1; }
 else
   echo "== fx unit in the vehka/fx rack: no checkout at $FX_RACK, skipped"
 fi

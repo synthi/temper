@@ -28,7 +28,7 @@ Ground rules:
 | `lib/dsp.lua` | **pure** knob → engine-value mapping. No norns globals, so plain Lua can test it. All musical math lives here |
 | `lib/screens.lua` | all drawing; receives a `view()` table and never changes state. Used by the script and the mods page |
 | `lib/Engine_Temper.sc` | the `Engine_Temper` CroneEngine. Its **class methods hold all the DSP** (looper, reverb, delay, slip, `wetFront`, `fxOut`, `tame`, `sel2`); the engine's SynthDefs and the fx unit both call them |
-| `lib/FxTemper.sc` | the fx mod unit: SC twin of `dsp.lua` (`*map` functions), in-synth ramping, the single-synth graph, rack registration, v1 plugin interface |
+| `lib/FxTemper.sc` | the fx mod unit: SC twin of `dsp.lua` (`*map` functions), in-synth ramping, the v1 single-synth graph, the rack unit plus its wet-mode nodes (`*rackListen`), rack registration, v1 plugin interface |
 | `lib/mod.lua` | the fx mod's Lua side: the param declaration (`DECL`), rack or v1 registration |
 | `lib/mod_menu.lua` | the SYSTEM > MODS > TEMPER page: builds a `view()` for `screens.lua` from the `fx_temper_*` params and telemetry |
 | `test/` | desktop tests and tools. norns' script browser skips folders named exactly `test` |
@@ -154,9 +154,14 @@ Built on the lessons of `../shallows` and `../wilco` (read their AGENTS.md befor
 - `FxTemper` never inherits from `FxBase` and never names `FxSetup`/`FxUnit` directly: it looks them up with `\Name.asClass`, because norns compiles every `.sc` under dust whether the mod is enabled or not.
 - Rack: `FxUnit.register(\temper, {|in| FxTemper.unit(in)}, (title:, tail: 2, instances: 1))`. The rack wraps it with dry/wet (`fx_temper_mix`), bypass and fades. In a send chain the mix is 1.
 - v1: duck-typed `addSynthdefs`/`listenOSC`/`handleSlot`, copied from wilco.
-- **One synth.** A unit is a single SynthDef, so:
-  - all three wet modes run at once, on separate buffers. The unselected modes get no input, no feedback and no freeze, so they empty, as the engine's mode switch zeroes its buffer;
-  - the listen path (what the bypassed looper records) goes through `LocalIn`/`LocalOut`, one block late as in the engine.
+- **v1: one synth.** `*unit` is a single SynthDef, so all three wet modes run at once, on separate buffers. The unselected modes get no input, no feedback and no freeze, so they empty, as the engine's mode switch zeroes its buffer.
+- **Rack: the unit plus one wet-mode node** (`*rackUnit`, `*wetDefs`, `*rackListen`), to save the unselected modes' CPU without touching fx v2. The owner doesn't want fx changed for one script: this uses only what the rack already does (one `fxu_temper` node per placement, node notifications).
+  - The rack's unit runs the front end, the looper and the output. It writes the wet input, the loop and the mapped controls (`*wetBusOrder`, 18 values) to buses `tmIn`/`tmLoop`/`tmCtl`, and reads the wet back from `tmWet` with `InFeedback`, so the wet is **one block later than on v1** (64 samples; the rest nulls bit-identical, measured).
+  - The unit announces its mode with `SendReply` `/temper_unit` at start and on each change. sclang (`*rackSays`) gives each unit node its buses (`/n_set`; until then they're -1, and the guards `b.max(0)`, `· (b >= 0)` write and read nothing) and starts `fxTemperWet<mode>` right after it.
+  - A mode switch (`*rackSwitch`) starts the new mode's node (fade-in) and sets `sel` 0 on the old one, which releases over 0.3 s (doneAction 2). Switching back within that revives it. A wet buffer is zeroed as soon as no wet node uses it (`*rackZeroIdle`), so a mode always starts empty, as before.
+  - `/n_off`/`/n_on` of a unit (the rack's bypass pause) pause and resume its wet nodes; `/n_end` frees them and the unit's buses. Two units can overlap while the rack crossfades a move: each has its own wet node and buses.
+  - The OSCFuncs are fixed and need `server.notified` (warned otherwise). Don't put a `NamedControl` for these buses inside a `SynthDef.wrap`: it duplicates the wrapper's controls instead of sharing them.
+- The listen path (what the bypassed looper records) goes through `LocalIn`/`LocalOut`, one block late as in the engine.
 - **Buffers** are real `Buffer`s that sclang allocates once the server runs (`FxRack.do` on the rack, `addSynthdefs` on v1). Their numbers go to the synth as controls (`loopBuf`, `revBuf`, `dlyBuf`, `slipBuf`, default -1). Not `LocalBuf`: about 4.5 MB would come out of scsynth's real-time pool, which norns leaves at the default 8 MB for every unit. One set of buffers, so `instances: 1`.
 - **Controls are the raw Lua param values**: knobs 0..1, options 1-based, binaries 0/1. `FxTemper.rackDefaults` holds their defaults.
   - The `*map` class methods are the SC twin of `lib/dsp.lua`. They work on Floats and UGens through `sel`/`pick`.
@@ -187,7 +192,7 @@ Built on the lessons of `../shallows` and `../wilco` (read their AGENTS.md befor
 - It chains `osc.event` while open and restores it on close. Telemetry is on only while the page is open.
 - With slot none, the page opens on the slot item (shown on the CLOCK page in place of the routing name).
 
-**CPU** (NRT on this machine, 240 s, empty baseline subtracted): looper 1.15 s, reverb 1.2, slip 0.72, delay 0.34; the whole unit 4.3, against wilco's unit at 1.3. wilco costs about 10 points on a Pi 3B (rack base about 15.5%), so expect roughly 30+ points. This hasn't been measured on the device. If it's too heavy, the first candidates are the two unselected wet modes; skipping them would need helper synths outside the rack's single node.
+**CPU** (NRT on this machine, 240 s, empty baseline subtracted): looper 1.15 s, reverb 1.2, slip 0.72, delay 0.34; the whole v1 unit 4.3, against wilco's unit at 1.3. wilco costs about 10–11 points on the owner's Pi (scsynth `/status`), so expect 35–45 points for v1. In the rack, with only the selected mode running (180 s renders, best of 5): reverb 3.68 → 2.83 s (−26%), delay 3.51 → 2.02 s (−47%), slip 3.54 → 2.14 s (−44%). Not yet measured on the device. Don't trade sound for CPU (the owner's rule for all these effects).
 
 ### Screens (`lib/screens.lua`)
 
@@ -250,7 +255,8 @@ The runner's stages:
      - the listening looper is silent;
      - loop pitch 440 Hz, then 220 Hz at clock 0.8;
      - everything on at once.
-   - `test_fx_rack.scd` + `rack_checks.py`: native-unit registration and the def inside the rack's wrapper, rendered at dry/wet 0.5.
+   - `test_fx_rack.scd` + `rack_checks.py`: native-unit registration and the def inside the rack's wrapper, with the reverb's wet node wired by hand, rendered at dry/wet 0.5.
+   - `test_fx_rack_live.scd`: the real rack on a real server (dummy JACK, TCP): the wet node starts right after the unit, swaps on a mode change (both run for the 0.3 s release; a quick switch back keeps one), pauses and resumes with bypass, follows a move to another slot, and goes with the unit. The sound checks take the peak over 0.6 s (the source pulses at 2 Hz).
    - `test_fx_v1.scd`: registration, slots and `/set` on the fork and on the original.
 
 **Layout preview.** This renders every page, normal and alt, using an approximate 3×5 font with text advance about 4 px. The real font is a little wider, so leave margin.
@@ -300,7 +306,7 @@ All on 2026-12-15:
 - **fx effect on hardware:** untested. Check its CPU in the rack, the MODS page feel (E2 walking order, K3 footswitches) and the buffer allocation on boot. The buffers are allocated when the rack first builds; if the rack is rebuilt after a server reboot, check that they come back.
 
 - The owner is still testing on hardware. Expect more layout and sound feedback.
-- **CPU on the norns Pi** hasn't been measured. If it xruns, the first candidate is the looper, which runs all three mode readers at once. Others: the reverb's 10 stereo taps plus two allpass chains, then interpolation choices.
+- **CPU on the norns Pi** hasn't been measured. In the rack only the selected wet mode runs now; if it still xruns, the next candidate is the looper, which runs all three mode readers at once. Others: the reverb's 10 stereo taps plus two allpass chains, then interpolation choices.
 - **Sound tuning** is by ear: reverb tap ratios and smear range, slip window range, env thresholds, the clock step set (`D.CLOCK_STEPS`).
 - **Not implemented:** grid/arc support, MIDI clock sync of the ramp, external tempo sync, preset footswitch combos (norns PSETs cover presets).
 

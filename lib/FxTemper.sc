@@ -29,6 +29,7 @@
 
 FxTemper {
 	classvar setup, relay, <bufs;
+	classvar rackNodes, wetOwner;
 	classvar <rackDefaults;
 	var <syn, <slot, <params, <replacer, <drywet;
 
@@ -63,7 +64,10 @@ FxTemper {
 			StartUp.add {
 				this.relay;
 				// the rack builds itself when first asked for; then the server runs
-				\FxRack.asClass.do { this.allocBufs(\FxRack.asClass.server, rack.all[\temper]) };
+				\FxRack.asClass.do {
+					this.allocBufs(\FxRack.asClass.server, rack.all[\temper]);
+					this.rackListen(\FxRack.asClass.server);
+				};
 			};
 			^this
 		};
@@ -228,9 +232,9 @@ FxTemper {
 		)
 	}
 
-	// the whole effect: stereo in, the effect paths out (the fx mod adds the dry signal)
-	*unit { arg in;
-		var p = this.controls;
+	// the params mapped to engine units, shared by *unit and *rackUnit (in the order *unit
+	// always built them)
+	*front { arg p;
 		var sr = SampleRate.ir;
 		var r = this.ramp(p);
 		var mod = { arg knob, flag; Select.kr(flag > 0.5, [knob, this.rampValue(knob, r[\value], p[\sweep], p[\bounce])]) };
@@ -252,58 +256,84 @@ FxTemper {
 		var routing = p[\routing];
 		var both = wetOn * engaged;
 		var intoWet = both * (routing > 1.5);
-		var wetLvl = min(1, 2 * (1 - p[\balance]));
-		var loopLvl = min(1, 2 * p[\balance]);
-		var mode = (p[\wet_mode] - 1).round.clip(0, 2);
-		var wbufs = [\revBuf, \dlyBuf, \slipBuf].collect { arg k; NamedControl.kr(k, -1) };
-		var toneHz = this.toneHz(p[\tone]);
-		var src, listen, lp, front, wet, ws, fx, loopHz;
+		^(
+			sr: sr, r: r, time: time, wmod: wmod, lmod: lmod, length: length, rate: rate,
+			classic: classic, wetOn: wetOn, engaged: engaged, wetSpread: wetSpread,
+			loopSpread: loopSpread, loopLen: loopLen, synced: synced, sync: sync, routing: routing,
+			both: both, intoWet: intoWet,
+			wetLvl: min(1, 2 * (1 - p[\balance])),
+			loopLvl: min(1, 2 * p[\balance]),
+			mode: (p[\wet_mode] - 1).round.clip(0, 2)
+		)
+	}
 
-		src = [in[0], Select.ar(p[\miso] > 0.5, [in[1], in[0]])];
-		listen = LocalIn.ar(2);
-
-		loopHz = rate * sr / loopLen;
-		lp = Engine_Temper.looper(src, listen, NamedControl.kr(\loopBuf, -1), (
-			rate: rate, engaged: engaged, dub: p[\dub] > 0.5, mode: (p[\loop_mode] - 1).round.clip(0, 2),
-			loopLen: loopLen,
+	// the micro-looper, from the mapped params
+	*loop { arg m, p, src, listen;
+		var classic = m[\classic], length = m[\length], lmod = m[\lmod];
+		var loopHz = m[\rate] * m[\sr] / m[\loopLen];
+		^Engine_Temper.looper(src, listen, NamedControl.kr(\loopBuf, -1), (
+			rate: m[\rate], engaged: m[\engaged], dub: p[\dub] > 0.5, mode: (p[\loop_mode] - 1).round.clip(0, 2),
+			loopLen: m[\loopLen],
 			tapeSpeed: this.tapeSpeed(lmod),
 			tapeFrac: Select.kr(classic, [this.tapeFrac(length), 1]),
 			chopHz: Select.kr(classic, [0, this.chopHz(length, loopHz)]),
 			envSlice: this.envSlice(length), envThresh: this.envThresh(lmod),
 			stretchSlice: this.stretchSlice(length), stretchProg: this.stretchProg(lmod),
 			fadeFb: this.fadeFb(p[\fade]), noDub: p[\nodub] > 0.5, classic: classic,
-			loopSpread: loopSpread, width: p[\width]
+			loopSpread: m[\loopSpread], width: p[\width]
+		))
+	}
+
+	// each wet mode's TIME (frames) and feedback
+	*wetSettings { arg m;
+		var time = m[\time], sync = m[\sync], synced = m[\synced];
+		^[
+			[Select.kr(synced, [this.reverbSize(time), sync.clip(600, 60000)]), this.reverbFb(time)],
+			[Select.kr(synced, [this.delayFrames(time), sync.clip(256, 128000)]), this.delayFb(m[\wmod])],
+			[Select.kr(synced, [this.slipFrames(time), sync.clip(256, 96000)]), 0]
+		]
+	}
+
+	*wetCore { arg i, input, buf, c;
+		^switch(i,
+			0, { Engine_Temper.reverb(input, buf, c) },
+			1, { Engine_Temper.delay(input, buf, c) },
+			2, { Engine_Temper.slip(input, buf, c) })
+	}
+
+	// one wet mode: input and feedback only while it's selected (sel). c: rate wetOn trails
+	// freeze inGain loopGain classic timeFrames fb smear slipSpeed wetSpread width toneHz
+	*wetMode { arg i, src, loop, buf, sel, c;
+		var w = Engine_Temper.wetFront(src, loop, (
+			active: c[\wetOn] * sel, trails: c[\trails] * sel, freeze: c[\freeze] * sel,
+			inGain: c[\inGain], loopGain: c[\loopGain]
 		));
+		var out = this.wetCore(i, w[\input], buf, (
+			rate: c[\rate], frz: w[\frz], hardFrz: (c[\freeze] * sel) > 0.5, hold: w[\keep],
+			classic: c[\classic], timeFrames: c[\timeFrames], fb: c[\fb], smear: c[\smear],
+			slipSpeed: c[\slipSpeed], wetSpread: c[\wetSpread], width: c[\width], toneHz: c[\toneHz]
+		));
+		^out * w[\keep]
+	}
 
-		// the wet channel: each mode gets input and feedback only while it's the selected one
-		wet = [
-			[{ arg i, b, c; Engine_Temper.reverb(i, b, c) },
-				Select.kr(synced, [this.reverbSize(time), sync.clip(600, 60000)]), this.reverbFb(time)],
-			[{ arg i, b, c; Engine_Temper.delay(i, b, c) },
-				Select.kr(synced, [this.delayFrames(time), sync.clip(256, 128000)]), this.delayFb(wmod)],
-			[{ arg i, b, c; Engine_Temper.slip(i, b, c) },
-				Select.kr(synced, [this.slipFrames(time), sync.clip(256, 96000)]), 0]
-		].collect { arg m, i;
-			var sel = (mode - i).abs < 0.5;
-			var w = Engine_Temper.wetFront(src, lp[\sig], (
-				active: wetOn * sel, trails: p[\trails] * sel, freeze: p[\freeze] * sel,
-				inGain: 1 - (both * (routing > 2.5)), loopGain: intoWet
-			));
-			var out = m[0].(w[\input], wbufs[i], (
-				rate: rate, frz: w[\frz], hardFrz: (p[\freeze] * sel) > 0.5, hold: w[\keep],
-				classic: classic, timeFrames: m[1], fb: m[2], smear: wmod.clip(0, 1),
-				slipSpeed: this.slipSpeed(wmod), wetSpread: wetSpread, width: p[\width], toneHz: toneHz
-			));
-			out * w[\keep]
-		}.sum;
+	// what the wet modes need besides their own TIME and feedback
+	*wetControls { arg m, p;
+		^(
+			rate: m[\rate], wetOn: m[\wetOn], trails: p[\trails], freeze: p[\freeze],
+			inGain: 1 - (m[\both] * (m[\routing] > 2.5)), loopGain: m[\intoWet], classic: m[\classic],
+			smear: m[\wmod].clip(0, 1), slipSpeed: this.slipSpeed(m[\wmod]), wetSpread: m[\wetSpread],
+			width: p[\width], toneHz: this.toneHz(p[\tone])
+		)
+	}
 
+	// the end of the chain: the listen path, the effect paths' output stage, telemetry
+	*finish { arg m, p, src, wet, lp;
+		var fx;
 		// what the bypassed looper records: what you hear, minus the loop
-		LocalOut.ar(src + (wet * wetLvl));
-
-		fx = (wet * wetLvl) + (lp[\sig] * loopLvl * Select.kr(intoWet, [1, p[\direct]]))
-			+ PinkNoise.ar(this.hiss(rate, classic).lag(0.1).dup);
+		LocalOut.ar(src + (wet * m[\wetLvl]));
+		fx = (wet * m[\wetLvl]) + (lp[\sig] * m[\loopLvl] * Select.kr(m[\intoWet], [1, p[\direct]]))
+			+ PinkNoise.ar(this.hiss(m[\rate], m[\classic]).lag(0.1).dup);
 		fx = Engine_Temper.fxOut(fx);
-
 		SendReply.kr(Impulse.kr(30) * (\tele.kr(0) > 0), '/temper_tele', [
 			A2K.kr(lp[\writeRel]) / lp[\len],
 			lp[\gate],
@@ -311,14 +341,158 @@ FxTemper {
 			Amplitude.kr(Mix(src) * 0.5, 0.01, 0.2),
 			Amplitude.kr(Mix(wet) * 0.5, 0.01, 0.2),
 			Amplitude.kr(Mix(lp[\sig]) * 0.5, 0.01, 0.2),
-			Amplitude.kr(Mix(src + (wet * wetLvl)) * 0.5, 0.01, 0.2),
-			r[\phase], r[\value], rate
+			Amplitude.kr(Mix(src + (wet * m[\wetLvl])) * 0.5, 0.01, 0.2),
+			m[\r][\phase], m[\r][\value], m[\rate]
 		]);
 		^fx
 	}
 
-	// the rack's unit: it supplies the I/O, dry/wet (MIX), bypass and fades
-	*rackUnit { arg in; ^this.unit(in) }
+	// the whole effect in one synth (the v1 frameworks): stereo in, the effect paths out (the fx
+	// mod adds the dry signal). All three wet modes run at once
+	*unit { arg in;
+		var p = this.controls;
+		var m = this.front(p);
+		var wbufs = [\revBuf, \dlyBuf, \slipBuf].collect { arg k; NamedControl.kr(k, -1) };
+		var src, listen, lp, wet, ws, c;
+
+		src = [in[0], Select.ar(p[\miso] > 0.5, [in[1], in[0]])];
+		listen = LocalIn.ar(2);
+		lp = this.loop(m, p, src, listen);
+
+		// the wet channel: each mode gets input and feedback only while it's the selected one
+		ws = this.wetSettings(m);
+		c = this.wetControls(m, p);
+		wet = 3.collect { arg i;
+			this.wetMode(i, src, lp[\sig], wbufs[i], (m[\mode] - i).abs < 0.5,
+				c.copy.putAll((timeFrames: ws[i][0], fb: ws[i][1])))
+		}.sum;
+		^this.finish(m, p, src, wet, lp)
+	}
+
+	// The rack's unit: it supplies the I/O, dry/wet (MIX), bypass and fades. Only the selected
+	// wet mode runs, in a node of its own after this one (*wetDefs, managed by *rackSays): this
+	// synth hands it the wet input, the loop and the mapped controls on buses (tmIn, tmLoop,
+	// tmCtl), and takes the wet back one block later (tmWet, InFeedback). Until sclang sets the
+	// buses (a few ms after the node starts), they're -1: nothing is written or read.
+	*rackUnit { arg in;
+		var p = this.controls;
+		var m = this.front(p);
+		var bus = { arg k; var b = NamedControl.kr(k, -1); [b.max(0), b >= 0] };
+		var tmIn = bus.(\tmIn), tmLoop = bus.(\tmLoop), tmWet = bus.(\tmWet), tmCtl = bus.(\tmCtl);
+		var src, listen, lp, wet, ws, c;
+
+		src = [in[0], Select.ar(p[\miso] > 0.5, [in[1], in[0]])];
+		listen = LocalIn.ar(2);
+		lp = this.loop(m, p, src, listen);
+
+		ws = this.wetSettings(m);
+		c = this.wetControls(m, p);
+		Out.ar(tmIn[0], src * tmIn[1]);
+		Out.ar(tmLoop[0], lp[\sig] * tmLoop[1]);
+		Out.kr(tmCtl[0], this.wetBusOrder.collect { arg k; c[k] } ++ ws.flatten * tmCtl[1]);
+		wet = InFeedback.ar(tmWet[0], 2) * tmWet[1];
+		// sclang starts the wet node when this one starts, and swaps it when the mode changes
+		SendReply.kr(Impulse.kr(0) + Changed.kr(m[\mode]), '/temper_unit', m[\mode]);
+		^this.finish(m, p, src, wet, lp)
+	}
+
+	// tmCtl's layout: these, then each mode's TIME and feedback (reverb, delay, slip)
+	*wetBusOrder {
+		^[\rate, \wetOn, \trails, \freeze, \inGain, \loopGain, \classic, \smear, \slipSpeed,
+			\wetSpread, \width, \toneHz]
+	}
+
+	// the rack's wet-mode nodes, one SynthDef per mode. sel 0 fades the mode out as the
+	// single synth does (no input, no feedback), and the node frees itself 0.3 s later.
+	// fadeIn 1: start from sel 0 for a block, so the mode fades in as a switch did
+	*wetDefs {
+		var names = this.wetBusOrder;
+		^3.collect { arg i;
+			SynthDef(("fxTemperWet" ++ i).asSymbol, {
+				arg tmIn = 0, tmLoop = 0, tmWet = 0, tmCtl = 0, buf = -1, sel = 1, fadeIn = 0;
+				var k = In.kr(tmCtl, names.size + 6);
+				var c = ();
+				var on = sel * (1 - (Impulse.kr(0) * fadeIn));
+				names.do { arg n, j; c[n] = k[j] };
+				c[\timeFrames] = k[names.size + (i * 2)];
+				c[\fb] = k[names.size + (i * 2) + 1];
+				EnvGen.kr(Env.asr(0, 1, 0.3), sel, doneAction: 2);
+				Out.ar(tmWet, this.wetMode(i, In.ar(tmIn, 2), In.ar(tmLoop, 2), buf, on, c));
+			})
+		}
+	}
+
+	// sclang's side of the rack's wet nodes. rackNodes: unit node id -> (buses, wets: mode ->
+	// node id, mode); wetOwner: wet node id -> [unit node id, mode]
+	*rackListen { arg server;
+		if(rackNodes.notNil) { ^this };
+		rackNodes = (); wetOwner = ();
+		this.wetDefs.do { arg d; d.add };
+		OSCFunc({ arg msg; this.rackSays(server, msg[1], msg[3].asInteger) }, '/temper_unit').fix;
+		OSCFunc({ arg msg; this.rackEnded(server, msg[1]) }, '/n_end').fix;
+		OSCFunc({ arg msg; this.rackRun(server, msg[1], 0) }, '/n_off').fix;
+		OSCFunc({ arg msg; this.rackRun(server, msg[1], 1) }, '/n_on').fix;
+		// node ids start again after a reboot
+		ServerQuit.add({ rackNodes = (); wetOwner = () }, server);
+		if(server.notified.not) { "FxTemper: server notifications are off; the wet channel can't run".warn };
+	}
+
+	*rackSays { arg server, node, mode;
+		var st = rackNodes[node], b;
+		if(st.isNil) {
+			b = (in: Bus.audio(server, 2), loop: Bus.audio(server, 2), wet: Bus.audio(server, 2),
+				ctl: Bus.control(server, this.wetBusOrder.size + 6));
+			st = (buses: b, wets: (), mode: nil);
+			rackNodes[node] = st;
+			server.sendMsg('/n_set', node, \tmIn, b[\in].index, \tmLoop, b[\loop].index,
+				\tmWet, b[\wet].index, \tmCtl, b[\ctl].index);
+		};
+		this.rackSwitch(server, node, st, mode);
+	}
+
+	*rackSwitch { arg server, node, st, mode;
+		var first = st[\mode].isNil, b = st[\buses], id, msg;
+		if(st[\mode] == mode) { ^this };
+		st[\wets].keysValuesDo { arg m, n; if(m != mode) { server.sendMsg('/n_set', n, \sel, 0) } };
+		st[\mode] = mode;
+		// still fading out: bring it back
+		if(st[\wets][mode].notNil) { ^server.sendMsg('/n_set', st[\wets][mode], \sel, 1) };
+		id = server.nextNodeID;
+		st[\wets][mode] = id;
+		wetOwner[id] = [node, mode];
+		msg = ['/s_new', ("fxTemperWet" ++ mode).asSymbol, id, 3, node,
+			\tmIn, b[\in].index, \tmLoop, b[\loop].index, \tmWet, b[\wet].index, \tmCtl, b[\ctl].index,
+			\buf, bufs[mode + 1].bufnum, \sel, 1, \fadeIn, if(first) { 0 } { 1 }];
+		server.listSendMsg(msg);
+		if(first) { this.rackZeroIdle(server) };
+	}
+
+	// A mode that isn't running starts empty, as the single synth's unselected modes empty: each
+	// wet buffer is zeroed as soon as no wet node uses it (so a switch needn't wait for it)
+	*rackZeroIdle { arg server;
+		var used = wetOwner.values.collect { arg o; o[1] }.asSet;
+		3.do { arg m; if(used.includes(m).not) { server.sendMsg('/b_zero', bufs[m + 1].bufnum) } };
+	}
+
+	*rackEnded { arg server, id;
+		var owner = wetOwner.removeAt(id), st;
+		if(owner.notNil) {
+			st = rackNodes[owner[0]];
+			if(st.notNil and: { st[\wets][owner[1]] == id }) { st[\wets].removeAt(owner[1]) };
+			^this.rackZeroIdle(server)
+		};
+		st = rackNodes.removeAt(id);
+		if(st.notNil) {
+			st[\wets].do { arg n; server.sendMsg('/n_free', n); wetOwner.removeAt(n) };
+			st[\buses].do { arg bus; bus.free };
+			this.rackZeroIdle(server);
+		};
+	}
+
+	*rackRun { arg server, id, run;
+		var st = rackNodes[id];
+		if(st.notNil) { st[\wets].do { arg n; server.sendMsg('/n_run', n, run) } };
+	}
 
 	//================================================================ v1 plugin interface
 
