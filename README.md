@@ -119,14 +119,14 @@ temper also works as an effect in the [fx mod](https://github.com/sixolet/fx). T
 
 The MODS page draws the script's own pages: WET, LOOP, CLOCK, RAMP, HIDDEN and DIPS.
 
-| Control | Action |
-| --- | --- |
-| E2 | walk through every control, page by page; the selected one is bright |
-| E3 | change the selected control |
-| K3 on WET | tap = wet on/off, hold = freeze |
-| K3 on LOOP | tap = play/listen, hold = overdub |
-| K3 on DIPS | flip the selected switch |
-| K2 | back |
+| Control    | Action                                                               |
+| ---------- | -------------------------------------------------------------------- |
+| E2         | walk through every control, page by page; the selected one is bright |
+| E3         | change the selected control                                          |
+| K3 on WET  | tap = wet on/off, hold = freeze                                      |
+| K3 on LOOP | tap = play/listen, hold = overdub                                    |
+| K3 on DIPS | flip the selected switch                                             |
+| K2         | back                                                                 |
 
 The page opens on **slot** (on the CLOCK page) while the effect isn't placed yet: choose _insert_, _send a_ or _send b_ there. LATCH makes K3 holds toggle.
 
