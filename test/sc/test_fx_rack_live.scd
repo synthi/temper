@@ -60,6 +60,7 @@ s.waitForBoot({
 
 		// 1. place temper: the unit, then the reverb's node right after it
 		unit.set(\mix, 1);
+		unit.set(\wet_mode, 1); // start from reverb (the default is delay)
 		rack.place(\insert, 1, \temper);
 		0.6.wait;
 		unitNode = temperNodes.();

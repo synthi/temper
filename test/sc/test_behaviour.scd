@@ -65,6 +65,26 @@ s.waitForBoot({
 		eng.cmd(\wet_mode, 2); 0.3.wait; mark.("slip");
 		src.set(\gate, 1); 1.0.wait; eng.cmd(\wet, \freeze, 1); 0.05.wait; src.set(\gate, 0); mark.("slip frozen");
 		4.0.wait;
+		// F: delay TIME turned like a knob (40 steps over 1.2 s) on a steady sine, no feedback.
+		// The repeats must not flutter while it turns, and must land on the final time
+		eng.cmd(\wet, \freeze, 0); eng.cmd(\wet, \fb, 0); eng.cmd(\wet, \timeFrames, 9600);
+		eng.cmd(\wet_mode, 1); 0.3.wait; src.set(\gate, 1); 0.7.wait; mark.("delay steady");
+		0.5.wait; mark.("delay turn");
+		40.do { |i| eng.cmd(\wet, \timeFrames, 9600 + (i + 1 * 120)); 0.03.wait };
+		mark.("delay turned");
+		1.0.wait; src.set(\gate, 0); mark.("delay input off");
+		0.8.wait;
+		// G: stretch mode on a looped 440 Hz sine, LENGTH (stretchSlice) stepped like a knob:
+		// no clicks (a grain mid-way must not jump to another spot in the loop)
+		eng.cmd(\wet, \active, 0); eng.cmd(\wet, \trails, 0);
+		eng.cmd(\loop, \stretchProg, 0.5); eng.cmd(\loop, \stretchSlice, 3000);
+		src.set(\gate, 1); 1.6.wait;
+		eng.cmd(\loop, \engaged, 1); eng.cmd(\loop, \mode, 2); src.set(\gate, 0);
+		0.6.wait; mark.("stretch steady");
+		0.8.wait; mark.("stretch turn");
+		40.do { |i| eng.cmd(\loop, \stretchSlice, 3000 + (i + 1 * 150)); 0.03.wait };
+		mark.("stretch turned");
+		0.3.wait;
 		rec.free; s.sync; recBuf.close; recBuf.free;
 		eng.free; 0.5.wait;
 		"M DONE".postln; 0.exit;

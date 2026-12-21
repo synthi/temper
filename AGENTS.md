@@ -17,7 +17,10 @@ Ground rules:
 
 - **No pedal to compare against.** The owner doesn't have one, so behavior follows the manual's descriptions and gets tuned by ear. There's nothing to A/B against.
 - **No Chase Bliss/MOOD branding** in the script name, UI or engine. Describing the inspiration in the README is fine.
-- **Target firmware:** norns stable **v2.9.4** (update 260102). A norns checkout sits next to this repo at `../norns`. It's at a 3.x beta commit, but tag `v2.9.4` exists, so read core source at that tag (`git show v2.9.4:path`).
+- **Target firmware: both** norns stable **v2.9.4** (update 260102) **and master** (3.x, C++ matron). The owner's device follows master (2026-12-21). A norns checkout sits next to this repo at `../norns`; read stable at tag `v2.9.4` and master at `origin/main` (`git show <ref>:path`, `git fetch` first).
+  - Use only APIs that behave the same on both. temper makes no shell calls (master routes `io.popen`/`os.execute`/`util.*` through the sidecar, `_norns.execute`), uses no routing functions (master-only, and `Script.clear` restores routing there), and `screen.text_extents` returns the same `w, h` on both (master's matron keeps the legacy return).
+  - Anything master-only must be guarded with `norns.version.update` and keep the stable behaviour.
+  - Master gives scsynth 64 MB of real-time memory (stable: 8 MB). FxTemper still allocates real `Buffer`s, which works on both.
 - **norns conventions:** use the `noseda` skill in `.claude/skills/noseda/`.
 
 ## Layout
@@ -57,7 +60,9 @@ The stepped clock values are k/64, which is exact in binary.
 
 **Buses.** There are four private stereo buses: `srcBus`, `wetBus`, `loopBus`, `listenBus`.
 
-- The mixer writes `listenBus` (what you hear, minus the loop).
+- The mixer writes `listenBus` (what you hear, minus the loop: post-effects, at the MIX balance).
+- With neither channel on the script is bypassed: `D.gains` gives dry 1 whatever MIX says (DRY KILL still applies), so the looper hears the dry (owner report, 2026-12-21: at MIX 100% with wet off it recorded nothing). The fx effect leaves bypass to the rack and doesn't do this; its looper always records dry + wet.
+- Defaults since 2026-12-21: wet mode delay, loop mode tape, routing in+loop (script, `DECL` and `rackDefaults`; the engine starts in delay).
 - The looper reads `listenBus` with `InFeedback` (one block late) while bypassed.
 
 **Commands.** Generic setters, all format `sf` (key, value):
@@ -115,6 +120,7 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - `tm_wet_on`, `tm_loop_on`, `tm_freeze` and `tm_dub` are binary toggles with `set_save(false)`.
 - The dip switches are binary toggles.
 - Keep existing IDs and option orders stable, because PSETs and PMAPs depend on them.
+- **Last settings** (2026-12-21): `cleanup` writes every saved `tm_` param to `norns.state.data .. 'last.pset'` (own writer: `params:write` would include system params such as `monitor_level`, the user's mix). `init` reads it silently before `params:bang()`, so actions run once. `tm_startup` (1 last settings, 2 defaults) has `set_save(false)` so PSETs don't carry it, but the file always does. A restored file comes back with `tm_file_play` 0. Unknown ids and bad values are skipped (pcall), so they keep their defaults. Power loss without cleanup loses the session's changes.
 
 **`apply()`** recomputes every derived engine value through `lib/dsp.lua` and sends only what changed (`sent` cache). Every param action calls it.
 
@@ -137,7 +143,7 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 
 **Encoders on binaries** go through `delta()`, which sets the value by turn direction. A plain `params:delta` on a binary toggles on every detent.
 
-**Monitor.** `init` mutes the input monitor with `audio.level_monitor(0)`, because the engine supplies the dry signal. `cleanup` sets it back from `params:get('monitor_level')`. Never `params:set`/`set_raw('monitor_level')`: that writes the user's saved system mix (lesson from shallows/wilco).
+**Monitor.** `init` mutes the input monitor with `audio.level_monitor(0)`, because the engine supplies the dry signal. `cleanup` sets it back from `params:get('monitor_level')`. Never `params:set`/`set_raw('monitor_level')`: that writes the user's saved system mix (lesson from shallows/wilco). Mute **after** `params:bang()`: core's `monitor_level` is in the same paramset, and the bang re-runs its action, which turned the monitor back on (owner report, 2026-12-21; the harness's `monitor_level` now has core's action).
 
 **Waveform display.**
 
@@ -206,11 +212,12 @@ Pages: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE. The mods page uses all of t
 Rules learned the hard way:
 
 - **Never call `string.format('%d', x)` with a computed float.** Lua 5.3 raises "no integer representation" (0.57*100). Use `pct()` or `math.floor(x + 0.5)`. This froze the script on the device.
+- **Animations faster than the redraw rate alias.** The slip windows moved at the grain rate and crept forward or backward depending on TIME (2026-12-21 report). Animate at a whole multiple of the real period that is slow enough for 15 fps (`SLIP_MIN_CYCLE`), and advance phases by elapsed time.
 - **Circles:** `dot()` moves the pen to `(x + r, y)` before `screen.circle`, or cairo joins the current point to the arc with a stray line (lesson from shallows/wilco).
 - **Use the pixel-exact helpers** `frame()`, `diag()` and `text_mid()` for small precise shapes:
   - Cairo strokes at whole-pixel coordinates can round a pixel either way.
   - Non-45° short lines look crooked.
-  - norns' `text_center` ignores the left bearing. `text_mid` uses `screen.text_extents`, which in v2.9.4 returns `w, h, x_bearing, y_bearing`.
+  - norns' `text_center` ignores the left bearing. `text_mid` uses `screen.text_extents`, which returns `w, h` (v2.9.4 and master alike).
 
 ## Testing
 
@@ -221,7 +228,7 @@ test/run_tests.sh ../norns
 The runner's stages:
 
 1. **`test/test_dsp.lua`:** unit tests for `lib/dsp.lua`.
-2. **`test/harness.lua`:** runs `temper.lua` against the **real** v2.9.4 paramset and controlspec code, exported with `git archive`. Screen, engine, clock and poll are stubs:
+2. **`test/harness.lua`:** runs `temper.lua` against the **real** paramset and controlspec code of each core in `NORNS_REFS` (default `v2.9.4 origin/main`: stable and master), exported with `git archive`. The mod harness runs against each core too. `_norns.execute` really runs the command, since master's `util.scandir` uses it. Screen, engine, clock and poll are stubs:
    - The screen stub rejects non-string text and NaN.
    - The engine stub rejects NaN/inf.
    - Clock is a manual scheduler.
@@ -300,6 +307,17 @@ All on 2026-12-15:
    - `dot()` moves the pen before drawing the circle.
    - `screens.lua` gained `v.focus`, `v.slot`, `v.mix_note` and `v.dip_split` for the mods page.
    - Tried and reverted: rounding the reverb's feedback delays to whole samples. A "freeze fades" reading turned out to be slow beating between the modulated taps.
+
+7. **On 2026-12-21: delay TIME flutter fixed.** The owner reported small modulation-like artifacts while turning TIME in delay mode. The two read heads used to swap every 1/12 s, each swap a 40 ms crossfade, so a moving TIME blended two nearby delay times 12 times a second.
+   - `*delayHeads` now swaps only when TIME has rested for 50 ms, or every 0.3 s during a long turn, with one 80 ms raised-cosine crossfade at a time.
+   - Behaviour check F counts envelope dips on a steady sine while TIME turns: 8 dips before the fix, 0 after. It also checks the repeats land on the final time.
+
+8. **On 2026-12-21: looper clicks and env jumps.** The owner reported clicks when stepping stretch LENGTH, and transient noise when env mode jumps to a slice.
+   - **Root cause, in all modes:** `K2A.ar(engaged)` ramps over one control block. The ring head kept recording through the ramp after the loop start had latched, so the recorded seam sat up to a block away from the faded playback seam. That gave a click on every loop pass. `eng` and env's `gateA` are now one-sample steps (`K2A > 0.999`), and the output fades in from that same sample.
+   - **Stretch:** grains run on one continuous phase. Each grain keeps its start and direction and reads at 1x, so LENGTH changes only how often grains start.
+   - **Env:** 8 ms equal-power crossfades into and out of the slice. Slice repeats crossfade into their own start (sample-loop style) instead of 64-sample fades to zero.
+   - **Tests:** `test_loop_clicks.scd` + `loop_clicks.py` (NRT, every mode, env with plucks) and behaviour check G (stretch LENGTH stepped). The old code clicked every pass; the new code is clean.
+   - **Screen:** the loop page's slice/grain box wraps inside the waveform.
 
 ## Open items / ideas
 

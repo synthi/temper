@@ -188,14 +188,27 @@ local function draw_delay(v)
   if fb >= 1 then text(x0 + 2, 19, 'inf', 10) end
 end
 
+-- the slip animation's phase: drawing state only (see draw_slip)
+local SLIP_MIN_CYCLE = 0.8 -- the two windows look alike, so the eye sees half of this
+local slip_anim = {t = nil, ph = 0}
+
 local function draw_slip(v)
   local x0, base = 4, 46
   local t = v.eff('tm_wet_time')
   local w = 10 + 44 * t
   local speed = v.wet.slipSpeed or 1
-  -- two overlapping hann windows sliding at the grain rate
+  -- two overlapping hann windows sliding in step with the grains. The screen redraws
+  -- at 15-30 fps, far slower than short grains: drawn at the grain rate they alias
+  -- (the windows creep forward or backward depending on TIME). So a cycle on screen
+  -- lasts a whole number of grains, at least SLIP_MIN_CYCLE seconds
   local gsec = v.D.seconds(v.wet.timeFrames, v.rate)
-  local ph = (v.time / math.max(gsec, 0.12)) % 1
+  local period = gsec * math.max(1, math.ceil(SLIP_MIN_CYCLE / gsec))
+  -- advance the phase by elapsed time, so a TIME change alters the speed, not the position
+  local dt = slip_anim.t and (v.time - slip_anim.t) or 0
+  if dt < 0 or dt > 1 then dt = 0 end
+  slip_anim.t = v.time
+  slip_anim.ph = (slip_anim.ph + dt / period) % 1
+  local ph = slip_anim.ph
   for voice = 0, 1 do
     local p = (ph + voice * 0.5) % 1
     local cx = x0 + p * (80 - w)
@@ -271,8 +284,15 @@ local function draw_wave(v, x0, mid, hh)
   if mode == 1 and v.meters.gate > 0.5 then slice = v.loop.envSlice
   elseif mode == 3 then slice = v.loop.stretchSlice end
   if slice then
-    local w = math.max(2, slice / v.loop_len * n)
-    rect(px - (mode == 1 and w or 0), mid - hh - 2, w, hh * 2 + 4, mode == 1 and 15 or 7)
+    -- the slice (env, before the playhead) or grain (stretch, after it), wrapped around
+    -- the loop like the audio: a part past one edge of the waveform continues at the other
+    local w = math.min(n, math.max(2, slice / v.loop_len * n))
+    local a = (px - x0) - (mode == 1 and w or 0)
+    a = a % n
+    local y, h, lvl = mid - hh - 2, hh * 2 + 4, mode == 1 and 15 or 7
+    local first = math.min(w, n - a)
+    rect(x0 + a, y, first, h, lvl)
+    if w > first then rect(x0, y, w - first, h, lvl) end
   end
   line(px, mid - hh - 3, px, mid + hh + 3, v.on('tm_dub') and 15 or 12)
 end

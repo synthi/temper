@@ -156,7 +156,10 @@ end
 -- s: {mix, balance, direct, wet_on, loop_on, routing=1..3, drykill}
 function D.gains(s)
   local mix = clamp(s.mix, 0, 1)
-  local dry = math.min(1, 2 * (1 - mix))
+  -- with neither channel on, the pedal is bypassed: the dry passes at full level
+  -- whatever MIX says (and so the always-listening looper hears it)
+  local bypassed = not s.wet_on and not s.loop_on
+  local dry = bypassed and 1 or math.min(1, 2 * (1 - mix))
   local mood = math.min(1, 2 * mix)
   local wet_lvl = math.min(1, 2 * (1 - s.balance))
   local loop_lvl = math.min(1, 2 * s.balance)

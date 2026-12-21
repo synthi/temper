@@ -4,7 +4,8 @@
 #   test/run_tests.sh [path/to/norns-git-checkout]
 #
 # 1. lib/dsp.lua unit tests                     (needs: lua)
-# 2. script harness on real norns v2.9.4 params  (needs: the norns checkout argument)
+# 2. script harness on the real norns params code of every core in NORNS_REFS (default:
+#    v2.9.4 stable and origin/main, i.e. master 3.x; needs the norns checkout argument)
 # 3. fx mod: lib/mod.lua + the mods page against the fx frameworks (needs: the norns
 #    checkout, and fx mod checkouts: FX_RACK (vehka/fx v2, default ../fx-vehka-v2) and/or
 #    FX_V1 (sonocircuit fork of sixolet/fx, default ../fx); missing ones are skipped)
@@ -31,18 +32,26 @@ echo "== dsp unit tests"
 lua "$HERE/test/test_dsp.lua" "$HERE"
 
 if [ -n "$NORNS" ]; then
-  echo "== script harness (norns v2.9.4 core)"
-  mkdir -p "$WORK/norns"
-  git -C "$NORNS" archive v2.9.4 lua | tar -x -C "$WORK/norns"
-  lua "$HERE/test/harness.lua" "$WORK/norns" "$HERE"
-  for kind in rack v1; do
-    if [ "$kind" = rack ]; then fx="$FX_RACK"; want=lib/core.lua; else fx="$FX_V1"; want=lib/fx.lua; fi
-    if [ -f "$fx/$want" ]; then
-      echo "== fx mod ($kind): lib/mod.lua + mods page against $fx"
-      lua "$HERE/test/mod_harness.lua" "$WORK/norns" "$HERE" "$fx" "$kind" | grep -v "^pset\|clobber"
-    else
-      echo "== fx mod ($kind): no checkout at $fx, skipped"
+  # every core the script must run on: stable and master (3.x); NORNS_REFS overrides
+  for ref in ${NORNS_REFS:-v2.9.4 origin/main}; do
+    if ! git -C "$NORNS" rev-parse -q --verify "$ref^{commit}" >/dev/null; then
+      echo "== norns $ref: not in $NORNS (git fetch there?), skipped"
+      continue
     fi
+    core="$WORK/norns-${ref//\//-}"
+    mkdir -p "$core"
+    git -C "$NORNS" archive "$ref" lua | tar -x -C "$core"
+    echo "== script harness (norns $ref core)"
+    lua "$HERE/test/harness.lua" "$core" "$HERE"
+    for kind in rack v1; do
+      if [ "$kind" = rack ]; then fx="$FX_RACK"; want=lib/core.lua; else fx="$FX_V1"; want=lib/fx.lua; fi
+      if [ -f "$fx/$want" ]; then
+        echo "== fx mod ($kind, norns $ref): lib/mod.lua + mods page against $fx"
+        lua "$HERE/test/mod_harness.lua" "$core" "$HERE" "$fx" "$kind" | grep -v "^pset\|clobber"
+      else
+        echo "== fx mod ($kind): no checkout at $fx, skipped"
+      fi
+    done
   done
 else
   echo "== script harness skipped (pass a norns checkout to run it)"
@@ -90,6 +99,14 @@ python3 -I "$HERE/test/sc/analyze.py" "$WORK/out.wav"
 echo "== engine behaviour checks"
 timeout 150 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_behaviour.scd" "$WORK" 2>&1 | grep -E "^M " > "$WORK/marks.txt"
 python3 -I "$HERE/test/sc/behaviour_checks.py" "$WORK/beh.wav" "$WORK/marks.txt"
+echo "== looper clicks: seams over several passes, env gate jumps (NRT)"
+for args in "1 1 0 4000 tape" "2 1 0 4000 stretch" "2 0.5 0 4000 stretch-half" "0 1 0 4000 env" \
+    "0 1 1 600 env-gated-short" "0 1 1 4000 env-gated" "0 1 1 20000 env-gated-long"; do
+  set -- $args
+  timeout 60 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_loop_clicks.scd" "$WORK" "$1" "$2" "$3" "$4" 2>&1 | grep -q "RENDER DONE" || { echo "loop click render failed"; exit 1; }
+  python3 -I "$HERE/test/sc/loop_clicks.py" "$WORK/loop_clicks.wav" "$5"
+done
+
 echo "== fx unit: mapping parity with lib/dsp.lua"
 timeout 60 sclang -l "$WORK/sclang_conf.yaml" "$HERE/test/sc/test_map.scd" "$WORK/map.txt" 2>&1 | grep -q "MAP DONE" || { echo "map dump failed"; exit 1; }
 lua "$HERE/test/test_map.lua" "$HERE" "$WORK/map.txt"

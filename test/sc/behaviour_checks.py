@@ -58,5 +58,37 @@ fs = spec_peak(win(t + 0.5, t + 1.5))
 check('frozen slip pitch = 1.5x (spectral peak)', abs(fs - 660) < 10, '%d Hz' % fs)
 live = rms(win(t - 0.9, t - 0.1))
 check('frozen slip keeps level', s1 > 0.6 * live, 'live %.3f frozen %.3f' % (live, s1))
+# F: delay TIME turned on a steady sine: count dips (10 ms frames below 85% of the steady level)
+def frames10(a, b):
+    seg = win(a, b)
+    return [rms(seg[i:i+480]) for i in range(0, len(seg) - 480, 480)]
+t0, t1 = marks['delay steady'], marks['delay turn']
+steady = rms(win(t0 + 0.1, t1))
+def dips(env):
+    ev, low = 0, False
+    for e in env:
+        if e < 0.85 * steady and not low: ev += 1
+        low = e < 0.85 * steady
+    return ev
+held = dips(frames10(t0 + 0.1, t1))
+check('delay, TIME still: no crossfade dips', held == 0, '%d dips' % held)
+ta = marks['delay turned']
+turned = dips(frames10(t1, ta + 0.5))
+check('delay, TIME turned for 1.2 s: few crossfades, no flutter', turned <= 2, '%d dips (the old 12 Hz head swapping gave 8)' % turned)
+# after the input stops, the repeats last exactly the final delay time (14400 frames = 0.3 s)
+toff = marks['delay input off']
+env = frames10(toff - 0.1, toff + 0.7)
+quiet = [i for i in range(len(env)) if env[i] < 0.02 * steady]
+gone = (toff - 0.1) + (quiet[0] * 0.01 if quiet else 99)
+check('delay lands on the final TIME', abs(gone - toff - 0.3) < 0.04, 'repeats stop %.3f s after the input (expect 0.300)' % (gone - toff))
+# G: stretch LENGTH stepped on a looped sine: the biggest sample-to-sample step stays near
+# what the steady grains already give (a 440 Hz sine at 0.3 steps at most ~0.017)
+def max_step(a, b):
+    x = win(a, b)
+    return max(abs(x[i] - x[i-1]) for i in range(1, len(x)))
+t0, t1, t2 = marks['stretch steady'], marks['stretch turn'], marks['stretch turned']
+base, turn = max_step(t0, t1), max_step(t1, t2 + 0.1)
+check('stretch, LENGTH stepped: no clicks', base > 0.002 and turn < 1.5 * base + 0.005,
+      'largest step %.4f while stepping, %.4f steady' % (turn, base))
 print('ALL BEHAVIOUR CHECKS PASSED' if ok else 'SOME CHECKS FAILED')
 sys.exit(0 if ok else 1)

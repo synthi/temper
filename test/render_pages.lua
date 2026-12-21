@@ -7,8 +7,13 @@ _menu = {binarystates = {triggered = {}, on = {}}, rebuild_params = function() e
 local CORE, PROJ, OUT = arg[1], arg[2], arg[3]
 package.path = CORE .. '/lua/?.lua;' .. CORE .. '/lua/lib/?.lua;' .. package.path
 _path = {audio = os.tmpname() .. '_a/', data = '/tmp/', code = PROJ .. '/'}
-_norns = setmetatable({}, {__index = function() return function() end end})
-norns = {pmap = {data = {}}, state = {data = '/tmp/', mix = {}, shortname = 'temper'}, none = function() end, menu = {status = function() return false end}}
+-- norns 3.x (master) runs shell commands for core helpers (util.scandir, ...)
+-- through _norns.execute; stable uses io.popen. Run them here for real
+_norns = setmetatable({execute = function(cmd)
+  local p = io.popen(cmd); local out = p:read('a'); p:close(); return out
+end}, {__index = function() return function() end end})
+norns = {pmap = {data = {}}, state = {data = os.tmpname() .. '_none/', -- no saved settings: previews start from the defaults
+  mix = {}, shortname = 'temper'}, none = function() end, menu = {status = function() return false end}}
 util = require 'util'; tab = require 'tabutil'; controlspec = require 'core/controlspec'
 params = (require 'core/paramset').new()
 params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'db', 0, 0, 'dB'))
@@ -43,3 +48,7 @@ end
 params:set('tm_rt_time', 1); params:set('tm_rt_clock', 1)
 enc(1, -10); enc(1, 3); dump('4_ramp_targets')
 params:set('tm_clock', 0); enc(1, -10); enc(1, 2); dump('3_clock_low')
+-- stretch with the longest grain, playhead near the right edge: the grain box wraps to the left
+params:set('tm_loop_mode', 3); params:set('tm_loop_length', 1)
+polls.tm_pos.cb(0.9)
+enc(1, -10); enc(1, 1); dump('2_loop_stretch_wrap')

@@ -47,8 +47,8 @@ FxTemper {
 		var rack = \FxUnit.asClass;
 		// the Lua params' defaults (lib/mod.lua DECL), as the synth's control defaults
 		rackDefaults = (
-			clock: 1, smooth: 0, routing: 1, balance: 0.5,
-			wet_on: 1, wet_mode: 1, wet_time: 0.5, wet_modify: 0.5, freeze: 0, tone: 1, width: 0.5,
+			clock: 1, smooth: 0, routing: 2, balance: 0.5,
+			wet_on: 1, wet_mode: 2, wet_time: 0.5, wet_modify: 0.5, freeze: 0, tone: 1, width: 0.5,
 			trails: 1,
 			loop_on: 0, loop_mode: 2, loop_length: 1, loop_modify: 0.6875, dub: 0, fade: 1, direct: 0,
 			loop_half: 0, nodub: 0,

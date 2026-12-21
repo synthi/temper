@@ -44,9 +44,9 @@ local DECL = {
     local smooth = params.lookup['fx_temper_smooth'] and params:get('fx_temper_smooth') == 1
     return string.format('%.1f kHz', D.clock_khz(p:get(), smooth))
   end },
-  { id = 'routing', name = 'routing', type = 'option', options = D.ROUTINGS, default = 1 },
+  { id = 'routing', name = 'routing', type = 'option', options = D.ROUTINGS, default = 2 },
   -- wet channel
-  { id = 'wet_mode', name = 'wet mode', type = 'option', options = D.WET_MODES, default = 1 },
+  { id = 'wet_mode', name = 'wet mode', type = 'option', options = D.WET_MODES, default = 2 },
   { id = 'wet_time', name = 'time', spec = knob(0.5), formatter = pct },
   { id = 'wet_modify', name = 'modify (wet)', spec = knob(0.5), formatter = pct },
   -- micro-looper

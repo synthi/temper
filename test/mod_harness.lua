@@ -6,7 +6,9 @@ local CORE, PROJ, FX, KIND, OUT = arg[1], arg[2], arg[3], arg[4], arg[5]
 math.pow = math.pow or function(a, b) return a ^ b end
 math.log10 = math.log10 or function(x) return math.log(x, 10) end
 NOW = 100
-_norns = { get_time = function() return math.floor(NOW), math.floor((NOW % 1) * 1e6) end }
+_norns = { get_time = function() return math.floor(NOW), math.floor((NOW % 1) * 1e6) end,
+  -- norns 3.x (master) runs core helpers' shell commands through _norns.execute
+  execute = function(cmd) local p = io.popen(cmd); local out = p:read('a'); p:close(); return out end }
 package.path = CORE .. '/lua/?.lua;' .. CORE .. '/lua/lib/?.lua;' .. CORE .. '/lua/core/?.lua;' .. package.path
 util = require 'lib/util'
 tab = require 'lib/tabutil'
@@ -169,9 +171,9 @@ end
 print('OK ' .. KIND .. ' params: ' .. #DECL_IDS .. ' declared, defaults match the synth', params:string('fx_temper_clock'), params:string('fx_temper_tone'))
 
 osc_out = {}
-params:set('fx_temper_wet_mode', 2)
+params:set('fx_temper_wet_mode', 3)
 params:set('fx_temper_wet_time', 0.25)
-assert(last_set('wet_mode') == 2 and math.abs(last_set('wet_time') - 0.25) < 1e-6, 'raw values under the SC control names')
+assert(last_set('wet_mode') == 3 and math.abs(last_set('wet_time') - 0.25) < 1e-6, 'raw values under the SC control names')
 print('OK values go to SC raw, under the control names')
 
 -- the page: telemetry and the script's osc handler

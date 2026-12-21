@@ -314,7 +314,7 @@ local function add_params()
     function(p) return string.format('%.1f kHz', D.clock_khz(p:get(), on('tm_smooth'))) end)
   params:set_action('tm_clock', apply)
   add_knob('tm_mix', 'mix', 0.5)
-  params:add_option('tm_routing', 'routing', D.ROUTINGS, 1)
+  params:add_option('tm_routing', 'routing', D.ROUTINGS, 2)
   params:set_action('tm_routing', apply)
   add_toggle('tm_wet_on', 'wet channel', 0, function()
     apply()
@@ -331,7 +331,7 @@ local function add_params()
   params:set_save('tm_loop_on', false)
 
   params:add_group('tm_wet', 'wet channel', 4)
-  params:add_option('tm_wet_mode', 'wet mode', D.WET_MODES, 1)
+  params:add_option('tm_wet_mode', 'wet mode', D.WET_MODES, 2)
   params:set_action('tm_wet_mode', function(v)
     apply()
     if state.ready then engine.wet_mode(v - 1) end
@@ -433,6 +433,10 @@ local function add_params()
   params:set_action('tm_file_restart', function()
     if state.ready then engine.file('t_restart', 1) end
   end)
+
+  -- the last settings come back on the next start (saved on exit; footswitches excluded)
+  params:add_option('tm_startup', 'on start', {'last settings', 'defaults'}, 1)
+  params:set_save('tm_startup', false) -- a policy, not a sound: PSETs don't carry it
 end
 
 ------------------------------------------------------------------ footswitches (K2/K3)
@@ -666,17 +670,61 @@ end
 
 ------------------------------------------------------------------ lifecycle
 
+-- the last settings: only temper's own params (never the system ones in the same
+-- paramset, such as monitor_level), in a file of its own so no PSET slot is used
+local function last_path() return norns.state.data .. 'last.pset' end
+
+local function save_last()
+  local fd = io.open(last_path(), 'w')
+  if not fd then print('temper: cannot save the last settings to ' .. last_path()); return end
+  for _, p in ipairs(params.params) do
+    local id = p.id
+    if id and id:sub(1, 3) == 'tm_' and (p.save or id == 'tm_startup')
+      and p.t ~= params.tTRIGGER and p.t ~= params.tSEPARATOR and p.t ~= params.tGROUP then
+      local v = p:get()
+      if type(v) == 'number' then fd:write(string.format('"%s": %.17g\n', id, v))
+      elseif type(v) == 'string' then fd:write(string.format('"%s": %s\n', id, v)) end
+    end
+  end
+  fd:close()
+end
+
+-- read silently (the bang that follows applies everything once). A missing or
+-- broken file, or an id that no longer exists, falls back to the defaults
+local function load_last()
+  local fd = io.open(last_path(), 'r')
+  if not fd then return end
+  local saved = {}
+  for line in fd:lines() do
+    local id, v = line:match('^"(tm_[%w_]+)":%s*(.-)%s*$')
+    if id and params.lookup[id] then saved[id] = tonumber(v) or v end
+  end
+  fd:close()
+  if saved.tm_startup then pcall(params.set, params, 'tm_startup', saved.tm_startup, true) end
+  if params:get('tm_startup') ~= 1 then return end
+  for id, v in pairs(saved) do
+    if id ~= 'tm_startup' then pcall(params.set, params, id, v, true) end
+  end
+  -- a restored file comes back loaded but stopped
+  local f = saved.tm_file
+  if type(f) == 'string' and f:sub(-1) ~= '/' and util.file_exists(f) then
+    params:set('tm_file_play', 0, true)
+  end
+end
+
 function init()
   add_params()
+  load_last()
+
+  state.ready = true
+  params:bang()
 
   -- the engine supplies the dry signal itself (for MIX and DRY KILL), so mute
   -- the system input monitor while temper runs. audio.level_monitor sets the
   -- level without touching the monitor_level param, so the user's saved system
-  -- mix is never changed; cleanup puts that level back
+  -- mix is never changed; cleanup puts that level back. After the bang: the
+  -- system's monitor_level is in the same paramset, and its action would undo it
   audio.level_monitor(0)
-
-  state.ready = true
-  params:bang()
   start_polls()
 
   local frame = 0
@@ -701,6 +749,7 @@ function init()
 end
 
 function cleanup()
+  if state.ready then save_last() end
   if ui_clock then clock.cancel(ui_clock); ui_clock = nil end
   for _, p in ipairs(polls) do p:stop() end
   polls = {}

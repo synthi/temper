@@ -56,6 +56,14 @@ g = D.gains{mix=0.5, balance=0.5, direct=0, wet_on=false, loop_on=true, routing=
 eq(g.wet_in, 1, 'routing ignored unless both on'); eq(g.wet_loop, 0); eq(g.loopGain, 1)
 g = D.gains{mix=0, balance=0.5, direct=0, wet_on=true, loop_on=false, routing=1, drykill=false}
 eq(g.wetGain, 0); eq(g.dryGain, 1)
+-- bypassed (neither channel on): the dry passes whatever MIX says, and the looper hears it
+do local b = D.gains{mix=1, balance=0.5, direct=0, wet_on=false, loop_on=false, routing=2, drykill=false}
+  assert(b.dryGain == 1 and b.listenDry == 1, 'bypass passes the dry at MIX 100%')
+  b = D.gains{mix=1, balance=0.5, direct=0, wet_on=false, loop_on=false, routing=2, drykill=true}
+  assert(b.dryGain == 0 and b.listenDry == 1, 'DRY KILL still kills the bypassed dry')
+  b = D.gains{mix=1, balance=0.5, direct=0, wet_on=true, loop_on=false, routing=2, drykill=false}
+  assert(b.dryGain == 0 and b.listenDry == 0, 'wet on at MIX 100%: only the wet is heard and recorded')
+end
 g = D.gains{mix=1, balance=0, direct=0, wet_on=true, loop_on=true, routing=1, drykill=false}
 eq(g.dryGain, 0); eq(g.wetGain, 1); eq(g.loopGain, 0, 'balance all wet')
 -- spread

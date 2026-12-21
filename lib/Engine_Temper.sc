@@ -37,7 +37,7 @@ Engine_Temper : CroneEngine {
 	var srcBus, wetBus, loopBus, listenBus;
 	var loopBuf, wetBufs, fileBuf;
 	var srcSynth, fileSynth, loopSynth, wetSynth, mixSynth;
-	var wetMode = 0;
+	var wetMode = 1; // delay, the script's default (tm_wet_mode 2)
 	var wetArgs, loopArgs, mixArgs, srcArgs, fileArgs, allArgs;
 	var meters, loopMeterFunc, mixMeterFunc;
 
@@ -90,7 +90,10 @@ Engine_Temper : CroneEngine {
 		var frames = BufFrames.kr(buf);
 		var sr = SampleRate.ir;
 		var interp = 2 - (rate < 0.99);
-		var eng = K2A.ar(engaged);
+		// a step at one sample: K2A ramps across a control block, and the ring head kept
+		// recording through that ramp after the loop start had latched, which moved the
+		// recorded seam away from the playback seam (a click on every pass, all modes)
+		var eng = K2A.ar(engaged) > 0.999;
 		var rise = HPZ1.ar(eng) > 0;
 		var len = c[\loopLen].clip(256, frames);
 		// ring head: advances only while listening (bypassed)
@@ -98,9 +101,9 @@ Engine_Temper : CroneEngine {
 		var loopStart = Latch.ar(ringHead - len, rise);
 		var mLag = Lag.kr(mode, 0.03);
 		var rd, envSig, tapeSig, stSig, sig, outGain;
-		var amp, gate, gateA, gRise, gLag, envO, envSliceStart, envS, slEnv;
+		var amp, gate, gateA, gRise, gX, envO, envSliceStart, envS, fl, per, xs, slice;
 		var tapeLen, tapeO, tapeFwd, tapeRev, chop;
-		var stP, gFreq, dir, panLfo;
+		var stP, gFreq, gPh, dir, panLfo;
 		var writeRel, writeAbs, wPos, existing, keep, playVal, writeVal;
 
 		// read the loop at a position relative to the loop start, with a
@@ -114,15 +117,22 @@ Engine_Temper : CroneEngine {
 		// ---- ENV: repeat the current slice while the input is above threshold
 		amp = Amplitude.kr(Mix(dry) * 0.5, 0.002, 0.08);
 		gate = Schmidt.kr(amp, c[\envThresh] * 0.6, c[\envThresh]);
-		gateA = K2A.ar(gate);
+		gateA = K2A.ar(gate) > 0.999; // one-sample step, as eng
 		gRise = HPZ1.ar(gateA) > 0;
-		gLag = Lag.ar(gateA, 0.004);
+		// into and out of the slice: an 8 ms equal-power crossfade
+		gX = Slew.ar(gateA, 125, 125) * 0.5pi;
 		envO = Phasor.ar(rise, rate * (1 - gateA), 0, len);
 		envSliceStart = Latch.ar(envO - envSlice, gRise);
-		envS = Phasor.ar(gRise, rate, 0, envSlice);
-		slEnv = min(1, min(envS, envSlice - envS) / min(64, envSlice * 0.25));
-		envSig = (rd.(envO, len) * (1 - gLag)) + (rd.(envSliceStart + envS, len) * slEnv * gLag);
-		panLfo = SinOsc.kr((rate * sr / envSlice * 0.125).clip(0.2, 6)) * width * gLag;
+		// the slice repeats like a sample loop: over its last `fl` frames it crossfades into
+		// its own start, so a repeat never dips to silence (64-sample fades to zero on every
+		// pass buzzed at the slice rate)
+		fl = min(envSlice * 0.25, 480);
+		per = envSlice - fl;
+		envS = Phasor.ar(gRise, rate, 0, per);
+		xs = ((envS - (per - fl)) / fl).clip(0, 1) * 0.5pi;
+		slice = (rd.(envSliceStart + fl + envS, len) * xs.cos) + (rd.(envSliceStart + envS - per + fl, len) * xs.sin);
+		envSig = (rd.(envO, len) * gX.cos) + (slice * gX.sin);
+		panLfo = SinOsc.kr((rate * sr / envSlice * 0.125).clip(0.2, 6)) * width * A2K.kr(gX.sin);
 		envSig = this.sel2(loopSpread, envSig, Balance2.ar(envSig[0], envSig[1], panLfo));
 
 		// ---- TAPE: speed/direction in octaves, shrinkable length
@@ -138,14 +148,20 @@ Engine_Temper : CroneEngine {
 
 		// ---- STRETCH: grains of `stretchSlice` read at normal speed from a
 		// progression head that moves at `stretchProg` (1 = no effect, 0 = frozen)
+		// Two grains half a cycle apart, on one continuous phase: a LENGTH change alters
+		// only how often grains start. Each grain keeps its start and direction and reads
+		// at normal speed, and its envelope follows the phase, so nothing jumps mid-grain
+		// (reading start + ramp * slice clicked on every LENGTH step)
 		stP = Phasor.ar(rise, rate * stretchProg, 0, len);
 		gFreq = (rate * sr / stretchSlice).max(0.05);
 		dir = 1 - (2 * (stretchProg < 0));
-		stSig = [0, 0.5].collect({ arg ph;
-			var tr = Impulse.ar(gFreq, ph);
-			var ramp = Sweep.ar(tr, gFreq).clip(0, 1);
+		gPh = Phasor.ar(rise, gFreq / sr, 0, 1);
+		stSig = [0, 0.5].collect({ arg off;
+			var p = (gPh + off).wrap(0, 1);
+			var tr = p < Delay1.ar(p); // the phase wrapped: a new grain
 			var start = Latch.ar(stP, tr);
-			rd.(start + (ramp * stretchSlice * dir), len) * (ramp * pi).sin.squared
+			var d = Latch.ar(K2A.ar(dir), tr);
+			rd.(start + (Sweep.ar(tr, rate * sr) * d), len) * (p * pi).sin.squared
 		}).sum;
 		panLfo = SinOsc.kr(0.03 + (stretchProg.abs * 0.4 * rate)) * width;
 		stSig = this.sel2(loopSpread, stSig, Balance2.ar(stSig[0], stSig[1], panLfo));
@@ -156,7 +172,7 @@ Engine_Temper : CroneEngine {
 
 		// ---- writing: ring while listening, overdub/keep at the playhead while engaged
 		writeRel = Select.ar(mode.round, [
-			Select.ar(gateA, [envO, envSliceStart + envS]),
+			Select.ar(gateA, [envO, envSliceStart + fl + envS]),
 			tapeO,
 			stP
 		]).wrap(0, len);
@@ -171,7 +187,8 @@ Engine_Temper : CroneEngine {
 		writeVal = this.sel2(eng, listen, playVal);
 		BufWr.ar(writeVal, buf, wPos, 1);
 
-		outGain = Lag.kr(engaged, 0.01) * (1 - Lag.kr(classic * noDub * dub, 0.01));
+		// fades in from the engage sample, when the read heads restart at the loop start
+		outGain = Lag.ar(eng, 0.01) * (1 - Lag.kr(classic * noDub * dub, 0.01));
 		^(sig: sig * outGain, writeRel: writeRel, len: len, gate: gate, ringHead: ringHead, frames: frames)
 	}
 
@@ -231,6 +248,31 @@ Engine_Temper : CroneEngine {
 		^LPF.ar(wet, c[\toneHz].lag(0.05).clip(500, 20000))
 	}
 
+	// The clean delay's two read heads. A head reads one fixed time; a TIME change
+	// loads the idle head and crossfades to it, so nothing bends in pitch. It waits for
+	// the knob to rest (SETTLE s without a change), or MAXWAIT s into a long turn, and
+	// one crossfade (FADE s, raised cosine) finishes before the next may start.
+	// Swapping on a fixed clock instead (12 Hz, before 2026-12-21) put a flutter on the
+	// repeats whenever TIME moved.
+	*delayHeads { arg buf, ph, timeFrames, interp;
+		var settle = 0.05, maxWait = 0.3, fade = 0.08;
+		var frames = BufFrames.kr(buf);
+		var state = LocalIn.kr(2); // [the time the heard head plays, seconds since the last swap]
+		var moved = HPZ1.kr(timeFrames).abs > 0;
+		var still = Sweep.kr(moved, 1);
+		var differs = (timeFrames - state[0]).abs > 0.5;
+		var swap = differs * (state[1] > fade) * ((still > settle) + (state[1] > maxWait) > 0);
+		var tog = ToggleFF.kr(swap);
+		var dA = Latch.kr(timeFrames, tog);
+		var dB = Latch.kr(timeFrames, 1 - tog);
+		var x = Slew.kr(tog, 1 / fade, 1 / fade);
+		var xf = 0.5 - (0.5 * cos(pi * x));
+		var tapA = BufRd.ar(2, buf, (ph - dA).wrap(0, frames), 1, interp);
+		var tapB = BufRd.ar(2, buf, (ph - dB).wrap(0, frames), 1, interp);
+		LocalOut.kr([Select.kr(tog, [dB, dA]), Sweep.kr(swap, 1)]);
+		^(tapA * xf) + (tapB * (1 - xf))
+	}
+
 	//---------------------------------------------------------------- wet: delay
 	// clean delay; TIME changes crossfade between two read heads (no pitch
 	// bends) unless CLASSIC, where a single lagged head bends.
@@ -240,14 +282,8 @@ Engine_Temper : CroneEngine {
 		var frames = BufFrames.kr(buf);
 		var interp = 2 - (rate < 0.99);
 		var ph = Phasor.ar(0, rate, 0, frames);
-		var tog = ToggleFF.kr(Impulse.kr(12));
-		var dA = Latch.kr(timeFrames, tog);
-		var dB = Latch.kr(timeFrames, 1 - tog);
-		var xf = Lag.kr(tog, 0.04);
-		var tapA = BufRd.ar(2, buf, (ph - dA).wrap(0, frames), 1, interp);
-		var tapB = BufRd.ar(2, buf, (ph - dB).wrap(0, frames), 1, interp);
 		var bend = BufRd.ar(2, buf, (ph - Lag.kr(timeFrames, 0.4)).wrap(0, frames), 1, 2);
-		var dly = this.sel2(c[\classic], (tapA * xf) + (tapB * (1 - xf)), bend);
+		var dly = this.sel2(c[\classic], this.delayHeads(buf, ph, timeFrames, interp), bend);
 		// SPREAD: ping-pong (feedback swaps channels; width pushes input to one side)
 		var fbIn = this.sel2(c[\wetSpread], dly, [dly[1], dly[0]]);
 		var spIn = this.sel2(c[\wetSpread], input, [input[0] + (input[1] * width), input[1] * (1 - width)]);

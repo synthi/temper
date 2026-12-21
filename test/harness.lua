@@ -7,8 +7,14 @@ package.path = CORE .. '/lua/?.lua;' .. CORE .. '/lua/lib/?.lua;' .. package.pat
 
 _path = {audio = os.tmpname() .. '_audio/', data = '/tmp/', code = PROJ .. '/'}
 os.execute('mkdir -p ' .. _path.audio)
-_norns = setmetatable({}, {__index = function() return function() end end})
-norns = {pmap = {data = {}}, state = {data = '/tmp/', mix = {}, shortname = 'temper'}, none = function() end, menu = {status = function() return false end}}
+-- norns 3.x (master) runs shell commands for core helpers (util.scandir, ...)
+-- through _norns.execute; stable uses io.popen. Run them here for real
+_norns = setmetatable({execute = function(cmd)
+  local p = io.popen(cmd); local out = p:read('a'); p:close(); return out
+end}, {__index = function() return function() end end})
+local DATA = os.tmpname() .. '_data/'
+os.execute('mkdir -p ' .. DATA)
+norns = {pmap = {data = {}}, state = {data = DATA, mix = {}, shortname = 'temper'}, none = function() end, menu = {status = function() return false end}}
 util = require 'util'
 tab = require 'tabutil'
 controlspec = require 'core/controlspec'
@@ -18,6 +24,11 @@ params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'd
 -- the input monitor's level as the script sets it (audio.level_monitor, never the param)
 local monitor = 1
 audio = {level_monitor = function(v) assert(v == v, 'monitor NaN'); monitor = v end}
+-- as core's audio.add_params: a bang of every param re-applies the system monitor level
+local function monitor_param()
+  params:set_action('monitor_level', function(x) audio.level_monitor(util.dbamp(x)) end)
+end
+monitor_param()
 
 -- screen stub that validates argument types
 local draws = 0
@@ -247,7 +258,18 @@ print('cleanup ok')
 -- (core clears params between script loads; do the same before re-running init)
 params:clear()
 params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'db', 0, 0, 'dB'))
+monitor_param()
 init()
+-- the last settings came back (silently read, then one bang), footswitches didn't,
+-- and the restored file is loaded but stopped
+assert(params:get('tm_src') == 2 and params:get('tm_file') == _path.audio .. 'test.wav', 'last settings restored')
+assert(params:get('tm_file_play') == 0, 'restored file starts stopped')
+local loaded2 = false
+for _, m in ipairs(sent) do if m[1] == 'file_load' then loaded2 = true end end
+assert(loaded2, 'restored file loaded')
+assert(params:get('tm_wet_on') == 0 and params:get('tm_loop_on') == 0, 'footswitches start off')
+assert(math.abs(monitor) < 1e-9, 'monitor muted after a restore')
+print('last settings ok')
 params:set('tm_bounce', 0)
 enc(1, -10); enc(1, 3) -- RAMP
 key(1, 1); enc(2, 1); enc(2, 1); enc(2, 1); key(1, 0)
@@ -261,4 +283,35 @@ enc(1, 2)
 for i = 1, 6 do enc(2, 1); redraw() end
 cleanup()
 print('binary/list ok')
+
+-- a fresh start helper: what core does between script loads
+local function restart()
+  params:clear()
+  params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'db', 0, 0, 'dB'))
+  monitor_param()
+  init()
+end
+-- 'defaults': the saved file is ignored, and the choice itself is kept
+restart()
+params:set('tm_wet_time', 0.9); params:set('tm_startup', 2)
+cleanup(); restart()
+assert(params:get('tm_startup') == 2, 'the startup choice is kept')
+assert(math.abs(params:get('tm_wet_time') - params:lookup_param('tm_wet_time').controlspec.default) < 1e-9
+  and params:get('tm_src') == 1, 'defaults ignores the saved settings')
+-- back to 'last': a knob comes back exactly
+params:set('tm_startup', 1); params:set('tm_wet_time', 0.37); cleanup(); restart()
+assert(math.abs(params:get('tm_wet_time') - 0.37) < 1e-12, 'knob restored exactly')
+cleanup()
+-- a broken file, unknown ids and bad values fall back to the defaults
+local fd = io.open(DATA .. 'last.pset', 'w')
+fd:write('garbage\n"tm_gone": 3\n"tm_wet_mode": banana\n"tm_clock": 0.25\n"monitor_level": -60\n'); fd:close()
+restart()
+assert(math.abs(params:get('tm_clock') - 0.25) < 1e-12, 'good lines still read')
+assert(params:get('tm_wet_mode') == 2, 'bad value keeps the default')
+assert(params:get('monitor_level') == 0, 'system params are never restored')
+cleanup()
+os.remove(DATA .. 'last.pset'); restart()
+assert(params:get('tm_src') == 1 and params:get('tm_wet_mode') == 2 and params:get('tm_startup') == 1, 'no file: defaults')
+cleanup()
+print('startup recall ok')
 print('HARNESS PASSED')

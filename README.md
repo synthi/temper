@@ -33,7 +33,10 @@ temper mutes the system input **monitor** while it runs, because the engine supp
   - **env**: incoming sound repeats the current slice (LENGTH = slice size, MODIFY = sensitivity).
   - **tape**: speed and direction in octaves (MODIFY: R4x … R.5x | .5x … 4x). LENGTH shortens the loop.
   - **stretch**: grains move through the loop slowly. MODIFY: max = no effect, noon = frozen, left = reverse. LENGTH = grain size.
-- While bypassed, the looper records what you hear (wet effects included), so it can "catch" reverb trails. Overdubs record only the clean input.
+- While bypassed, the looper records what you hear minus the loop: post-effects, at the MIX balance, so it can "catch" reverb trails. At MIX 100% with the wet channel on, it records only the wet. Overdubs record only the clean input.
+- **ROUTING** sets only what feeds the wet channel while both channels are on (_in_, _in+loop_, _loop_); it doesn't change what the looper records.
+- With **neither channel on**, temper is bypassed: the dry passes at full level whatever MIX says (DRY KILL still removes it), and the looper records it.
+- Defaults: wet mode **delay**, loop mode **tape**, routing **in+loop**.
 
 ## Controls
 
@@ -102,6 +105,8 @@ On the SOURCE page, turning E3 on **file** opens the file browser in `dust/audio
 
 Every control is a norns param (`PARAMS > temper`), so all of them can be MIDI-mapped and saved in PSETs. Channel on/off, freeze and overdub are not saved.
 
+temper remembers its last settings: they're saved when you leave the script and come back on the next start, with the channels off (like a pedal). A loaded audio file comes back loaded but stopped. Set `PARAMS > on start` to _defaults_ to start from the factory settings instead. The settings go to `dust/data/temper/last.pset`, not to a PSET slot.
+
 ## Sources
 
 - **input** chooses the jack, a file, or both.
@@ -157,7 +162,7 @@ test/run_tests.sh path/to/norns-checkout
 The runner does these things:
 
 - Unit-tests `lib/dsp.lua`.
-- Runs `temper.lua` against the real norns v2.9.4 params code, with a stubbed screen, engine and clock. It goes through init, every page (normal and alt), the encoders, the footswitch taps, holds and latches, routing, ramping, file loading and cleanup.
+- Runs `temper.lua` against the real norns params code of both stable v2.9.4 and master, with a stubbed screen, engine and clock. It goes through init, every page (normal and alt), the encoders, the footswitch taps, holds and latches, routing, ramping, file loading and cleanup.
 - If SuperCollider is installed, it compiles the engine and renders a 24 s scripted performance on a dummy JACK server. It checks for NaN/inf, clipping and node leaks, then verifies the core behavior:
   - frozen delay, reverb and slip hold their level;
   - halving the clock drops a stored loop exactly one octave;
