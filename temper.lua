@@ -91,12 +91,14 @@ local state = {
   keys = {[2] = {}, [3] = {}},
   file_name = nil,
   ready = false,
+  splash = nil,      -- time the splash started; nil once it's over
   time = 0,
 }
 
 local sent = {}      -- last value sent per engine control, to skip redundant OSC
 local screen_dirty = true
 local ui_clock
+local SPLASH_TIME = 1.3 -- seconds: the clock climbs 2 -> 64 kHz, then the home page
 local polls = {}
 local last_draw_error
 
@@ -579,6 +581,8 @@ local function add_params()
   -- the last settings come back on the next start (saved on exit; footswitches excluded)
   params:add_option('tm_startup', 'on start', {'last settings', 'defaults'}, 1)
   params:set_save('tm_startup', false) -- a policy, not a sound: PSETs don't carry it
+  params:add_option('tm_splash', 'splash', {'on', 'off'}, 1)
+  params:set_save('tm_splash', false)
 end
 
 ------------------------------------------------------------------ encoders
@@ -665,7 +669,17 @@ local ENC = {
 -- the home page plays the performance controls: CLOCK and MIX (alt: routing, balance, half)
 ENC.HOME = ENC.CLOCK
 
+-- any key or encoder ends the splash. Encoders are swallowed (their target isn't on
+-- screen yet); keys still act, so K2/K3 play from the first moment
+local function end_splash()
+  if not state.splash then return false end
+  state.splash = nil
+  screen_dirty = true
+  return true
+end
+
 function enc(n, d)
+  if end_splash() then return end
   if n == 1 and not state.alt then
     state.page = util.clamp(state.page + d, 1, #PAGES)
     screen_dirty = true
@@ -676,6 +690,7 @@ function enc(n, d)
 end
 
 function key(n, z)
+  end_splash()
   if n == 1 then
     state.alt = z == 1
     screen_dirty = true
@@ -770,6 +785,7 @@ local function view()
     source = SOURCE,
     sel = state.sel,
     file_name = state.file_name,
+    splash = state.splash and util.clamp((state.time - state.splash) / SPLASH_TIME, 0, 1),
   }
 end
 
@@ -790,7 +806,7 @@ local function save_last()
   if not fd then print('temper: cannot save the last settings to ' .. last_path()); return end
   for _, p in ipairs(params.params) do
     local id = p.id
-    if id and id:sub(1, 3) == 'tm_' and (p.save or id == 'tm_startup')
+    if id and id:sub(1, 3) == 'tm_' and (p.save or id == 'tm_startup' or id == 'tm_splash')
       and p.t ~= params.tTRIGGER and p.t ~= params.tSEPARATOR and p.t ~= params.tGROUP then
       local v = p:get()
       if type(v) == 'number' then fd:write(string.format('"%s": %.17g\n', id, v))
@@ -812,6 +828,7 @@ local function load_last()
   end
   fd:close()
   if saved.tm_startup then pcall(params.set, params, 'tm_startup', saved.tm_startup, true) end
+  if saved.tm_splash then pcall(params.set, params, 'tm_splash', saved.tm_splash, true) end
   if params:get('tm_startup') ~= 1 then return end
   for id, v in pairs(saved) do
     if id ~= 'tm_startup' then pcall(params.set, params, id, v, true) end
@@ -837,6 +854,7 @@ function init()
   -- system's monitor_level is in the same paramset, and its action would undo it
   audio.level_monitor(0)
   start_polls()
+  if params:get('tm_splash') == 1 then state.splash = state.time end
 
   local frame = 0
   ui_clock = clock.run(function()
@@ -844,6 +862,7 @@ function init()
       clock.sleep(1 / 30)
       state.time = state.time + 1 / 30
       ramp_tick(1 / 30)
+      if state.splash and state.time - state.splash >= SPLASH_TIME then end_splash() end
       frame = frame + 1
       -- animate at 15 fps; redraw sooner when something changed
       if screen_dirty or frame % 2 == 0 then

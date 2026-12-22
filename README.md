@@ -2,6 +2,10 @@
 
 A two-channel texture machine for norns: a **wet channel** of real-time effects and an **always-listening micro-looper**, tied together by one **CLOCK** that sets the sample rate of everything.
 
+<img src="docs/img/home.png" width="520" alt="temper's home page on the norns screen: the wet channel's knobs, MIX and CLOCK, the looper's knobs, and what the looper hears between the WET and LOOP lights">
+
+New to temper? The [manual](MANUAL.md) explains how everything works, with sound recipes.
+
 It is an independent re-imagining of the workflow described in the Chase Bliss MOOD MKII manual. It shares no code, firmware or sound data with that pedal and is not affiliated with Chase Bliss.
 
 ## Install

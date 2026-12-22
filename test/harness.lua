@@ -136,6 +136,13 @@ end
 assert(monitor == 0, 'monitor muted')
 assert(params:get('monitor_level') == 0, 'the system monitor param must not change')
 
+-- the splash: drawn while the clock climbs (start, middle, tagline); an encoder only ends it
+redraw(); advance(0.6); redraw(); advance(0.4); redraw()
+local c_before = params:get('tm_clock')
+enc(2, -1)
+assert(params:get('tm_clock') == c_before, 'an encoder on the splash only ends it')
+redraw()
+
 -- every page draws, normal and alt, with live meters
 local function feed(v)
   for _, n in ipairs({'tm_pos', 'tm_gate', 'tm_ring', 'tm_in', 'tm_wet', 'tm_loop', 'tm_listen'}) do
@@ -358,6 +365,7 @@ params:clear()
 params:add_control('monitor_level', 'monitor', controlspec.new(-math.huge, 6, 'db', 0, 0, 'dB'))
 monitor_param()
 init()
+enc(1, 0) -- end the splash (it swallows the first encoder)
 -- the last settings came back (silently read, then one bang), footswitches didn't,
 -- and the restored file is loaded but stopped
 assert(params:get('tm_src') == 2 and params:get('tm_file') == _path.audio .. 'test.wav', 'last settings restored')
@@ -412,4 +420,17 @@ os.remove(DATA .. 'last.pset'); restart()
 assert(params:get('tm_src') == 1 and params:get('tm_wet_mode') == 2 and params:get('tm_startup') == 1, 'no file: defaults')
 cleanup()
 print('startup recall ok')
+
+-- the splash ends by itself, and 'off' (kept across starts) skips it
+restart()
+params:set('tm_mix', 0.5)
+advance(1.5)
+enc(1, -10) -- acts: the splash is over (on the device a start is always on HOME)
+enc(3, 2)
+assert(params:get('tm_mix') > 0.5, 'the splash ended by itself: E3 plays MIX on home')
+params:set('tm_splash', 2); params:set('tm_mix', 0.5); cleanup(); restart()
+enc(3, 2) -- the very first encoder (still on HOME): a splash would swallow it
+assert(params:get('tm_splash') == 2 and params:get('tm_mix') > 0.5, 'splash off: the first encoder acts')
+params:set('tm_splash', 1); cleanup()
+print('splash ok')
 print('HARNESS PASSED')

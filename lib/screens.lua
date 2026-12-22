@@ -9,6 +9,7 @@
 --   v.slot     the fx slot's name, shown on the CLOCK page
 --   v.mix_note replaces the MIX value (a send has no dry/wet)
 --   v.ramp_period / v.ramp_sync  the ramp's period text and clock sync (the script)
+--   v.splash   0..1 while the start-up splash plays (the script), else nil
 
 local S = {}
 
@@ -360,7 +361,7 @@ local function draw_loop(v)
   elseif v.on('tm_dub') then status = 'OVERDUB'
   else status = 'playing ' .. fmt_sec(v.loop_sec) end
   text(2, 18, status, v.on('tm_dub') and 15 or 7)
-  if v.get('tm_loop_mode') == 1 and v.meters.gate > 0.5 then text_r(86, 18, 'ENV', 15) end
+  if v.get('tm_loop_mode') == 1 and v.meters.gate > 0.5 then text_r(84, 18, 'ENV', 15) end
 
   if v.alt then
     knob_block(94, 20, v.get('tm_fade'), 'FADE', v.str('tm_fade'), hi(v, 'tm_fade'))
@@ -630,6 +631,31 @@ local function draw_home(v)
   panel_knob(cols[3], 43, v.eff('tm_loop_modify'), l2, v2, dim and hi(v, 'tm_loop_modify'))
 end
 
+------------------------------------------------------------------ splash
+
+-- the start-up splash: the clock climbs its steps from 2 to 64 kHz while the name
+-- comes up to full brightness, then the tagline. p: 0..1 through the splash
+local function draw_splash(v, p)
+  local steps = v.D.CLOCK_STEPS
+  local n = #steps
+  local climb = 0.75 -- the part of the splash the climb takes
+  local k = math.min(n, math.floor(p / climb * n) + 1) -- steps lit
+  local bw, gap = 6, 2
+  local x0 = math.floor((128 - (n * (bw + gap) - gap)) / 2)
+  for i = 1, n do
+    local h = math.floor(3 + (i - 1) * 1.5)
+    rect(x0 + (i - 1) * (bw + gap), 62 - h, bw, h, i <= k and (i == k and p < climb and 15 or 9) or 2, true)
+  end
+  screen.font_size(16)
+  text_mid(64, 22, 'temper', 2 + math.floor(13 * (k - 1) / (n - 1)))
+  screen.font_size(8)
+  if p < climb then
+    text_mid(64, 36, steps[k] .. ' kHz', 6)
+  else
+    text_mid(64, 36, 'two-channel texture machine', 6)
+  end
+end
+
 ------------------------------------------------------------------ dispatch
 
 local PAGES = {
@@ -648,6 +674,7 @@ function S.draw(v)
   screen.line_width(1)
   screen.font_face(1)
   screen.font_size(8)
+  if v.splash then return draw_splash(v, v.splash) end
   PAGES[v.pages[v.page]](v)
   footer(v)
 end

@@ -35,7 +35,9 @@ Ground rules:
 | `lib/mod.lua` | the fx mod's Lua side: the param declaration (`DECL`), rack or v1 registration |
 | `lib/mod_menu.lua` | the SYSTEM > MODS > TEMPER page: builds a `view()` for `screens.lua` from the `fx_temper_*` params and telemetry |
 | `test/` | desktop tests and tools. norns' script browser skips folders named exactly `test` |
-| `README.md` | user docs: concept, controls, pages, options, testing |
+| `docs/img/` | the manual's screen captures, made by `test/shots.py` (regenerate after a drawing change) |
+| `README.md` | user docs: install, concept, controls, pages, options, fx effect, testing |
+| `MANUAL.md` | the player's guide (2026-12-21): how each part works, recipes, troubleshooting. Standalone: it never refers to the pedal's manual. Keep it in step with behaviour changes |
 
 ## Architecture
 
@@ -130,6 +132,8 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - `eff(id)` returns the modulated value, so stored params are never overwritten.
 - Bounce is a continuous LFO; ramp is a one-shot when the first channel turns on.
 - **Clock sync** (2026-12-21): `tm_ramp_sync` 2 takes the period from `tm_ramp_beats` (`RAMP_BEATS`, 1/4..32) × `clock.get_beat_sec()`. A bouncing ramp then reads its phase from `clock.get_beats()`, so it stays on the beat. The fx effect's ramp (in the synth) doesn't sync yet.
+
+**Splash** (2026-12-21): `state.splash` holds its start time; for `SPLASH_TIME` (1.3 s) `view().splash` is 0..1 and `screens.lua` draws only `draw_splash` (the clock steps climbing 2 → 64 kHz while the name brightens, then the tagline). Any key or encoder ends it (`end_splash`): encoders are swallowed, keys still act, so K2/K3 play at once. `tm_splash` (on/off) is saved like `tm_startup`: in last.pset, not in PSETs. The harness dismisses it with `enc(1, 0)` where a test needs the first encoder.
 
 **UI loop.**
 
@@ -271,6 +275,14 @@ The runner's stages:
    - `test_fx_rack.scd` + `rack_checks.py`: native-unit registration and the def inside the rack's wrapper, with the reverb's wet node wired by hand, rendered at dry/wet 0.5.
    - `test_fx_rack_live.scd`: the real rack on a real server (dummy JACK, TCP): the wet node starts right after the unit, swaps on a mode change (both run for the 0.3 s release; a quick switch back keeps one), pauses and resumes with bypass, follows a move to another slot, and goes with the unit. The sound checks take the peak over 0.6 s (the source pulses at 2 Hz).
    - `test_fx_v1.scd`: registration, slots and `/set` on the fork and on the original.
+
+**Screen captures** (the manual's pictures, 2026-12-21): close to what the OLED shows. `test/capture_pages.lua` runs temper's drawing on norns' real `lua/core/screen.lua` and records the `_norns.screen_*` calls (text_extents answered from the font's glyph metrics, as matron's legacy `int w, h`). `test/shots.py` replays them with cairo as v2.9.4's `screen.c` does: `norns.ttf` from `../norns/resources` through a private fontconfig (nothing installed), 8 px, aa off, 16 levels, written at 4x with a pixel grid. The scenes are at the end of `capture_pages.lua`.
+
+```sh
+uv run --no-project --with cairocffi --with pillow python -I test/shots.py ../norns . docs/img
+```
+
+It caught the LOOP page's ENV label touching the SLICE knob, which the approximate renderer below missed. The Lua step needs stdin closed (`< /dev/null`; shots.py does this): with an inherited stdin it blocked.
 
 **Layout preview.** This renders every page, normal and alt, using an approximate 3×5 font with text advance about 4 px. The real font is a little wider, so leave margin.
 
