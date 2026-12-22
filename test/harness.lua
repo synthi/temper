@@ -434,6 +434,43 @@ assert(params:get('tm_src') == 1 and params:get('tm_wet_mode') == 2 and params:g
 cleanup()
 print('startup recall ok')
 
+-- a loaded file with the input set back to jack stays on jack: after a restart, and after a
+-- PSET load (whose file action would switch the input). Picking a file by hand still switches
+restart()
+params:set('tm_file', _path.audio .. 'test.wav')
+assert(params:get('tm_src') == 2, 'picking a file switches jack to file')
+params:set('tm_src', 1); cleanup(); restart()
+assert(params:get('tm_src') == 1 and params:get('tm_file') == _path.audio .. 'test.wav',
+  'restart: the saved jack input is kept, with the file loaded')
+local jack_level
+for _, m in ipairs(sent) do if m[1] == 'src' and m[2] == 'jack' then jack_level = m[3] end end
+assert(jack_level == 1, 'restart: the jack is heard')
+local pset = DATA .. 'jack.pset'
+params:write(pset, 'jack')
+for _, src in ipairs({1, 3}) do
+  params:set('tm_file', '-'); params:set('tm_src', src)
+  params:read(pset)
+  assert(params:get('tm_src') == 1 and params:get('tm_file') == _path.audio .. 'test.wav',
+    'PSET: the saved jack input is kept, with the file loaded')
+end
+params:set('tm_file', '-'); params:set('tm_file', _path.audio .. 'test.wav')
+assert(params:get('tm_src') == 2, 'picking a file still switches after a restore')
+os.remove(pset)
+print('jack input kept on restore ok')
+
+-- 'defaults' keeps the MIDI footswitch setup, over more than one restart
+local setup = {tm_midi_dev = 2, tm_midi_ch = 4, tm_midi_wet = 65, tm_midi_loop = 189}
+for id, v in pairs(setup) do params:set(id, v) end
+params:set('tm_wet_time', 0.9); params:set('tm_startup', 2)
+for _ = 1, 2 do
+  cleanup(); restart()
+  for id, v in pairs(setup) do assert(params:get(id) == v, 'defaults keeps ' .. id) end
+  assert(params:get('tm_wet_time') == 0.5, 'defaults still resets the sound')
+end
+assert(devices[2].event, 'the kept MIDI device is connected')
+cleanup(); os.remove(DATA .. 'last.pset')
+print('midi setup kept with defaults ok')
+
 -- the splash ends by itself, and 'off' (kept across starts) skips it
 restart()
 params:set('tm_mix', 0.5)

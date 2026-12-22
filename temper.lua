@@ -91,6 +91,7 @@ local state = {
   keys = {[2] = {}, [3] = {}},
   file_name = nil,
   ready = false,
+  restoring = false, -- saved settings are being applied (not a choice made by hand)
   splash = nil,      -- time the splash started; nil once it's over
   browsing = false,  -- the file browser is open (temper must not draw)
   time = 0,
@@ -549,8 +550,9 @@ local function add_params()
     else
       state.file_name = path:match('[^/]*$')
       engine.file_load(path)
-      -- a file is only useful as a source: switch to it if only the jack was selected
-      if params:get('tm_src') == 1 then params:set('tm_src', 2) end
+      -- a file is only useful as a source: switch to it if only the jack was selected,
+      -- but not on a restore, where the saved input is the player's choice
+      if not state.restoring and params:get('tm_src') == 1 then params:set('tm_src', 2) end
     end
     screen_dirty = true
   end)
@@ -822,6 +824,10 @@ local function save_last()
   fd:close()
 end
 
+-- how temper starts and which pedal is plugged in: not part of the sound, so these come
+-- back even when 'on start' is 'defaults'
+local SETUP = {'tm_startup', 'tm_splash', 'tm_midi_dev', 'tm_midi_ch', 'tm_midi_wet', 'tm_midi_loop'}
+
 -- read silently (the bang that follows applies everything once). A missing or
 -- broken file, or an id that no longer exists, falls back to the defaults
 local function load_last()
@@ -833,8 +839,9 @@ local function load_last()
     if id and params.lookup[id] then saved[id] = tonumber(v) or v end
   end
   fd:close()
-  if saved.tm_startup then pcall(params.set, params, 'tm_startup', saved.tm_startup, true) end
-  if saved.tm_splash then pcall(params.set, params, 'tm_splash', saved.tm_splash, true) end
+  for _, id in ipairs(SETUP) do
+    if saved[id] then pcall(params.set, params, id, saved[id], true) end
+  end
   if params:get('tm_startup') ~= 1 then return end
   for id, v in pairs(saved) do
     if id ~= 'tm_startup' then pcall(params.set, params, id, v, true) end
@@ -846,12 +853,27 @@ local function load_last()
   end
 end
 
+-- a PSET sets the input before the file, and the file's action then switches a jack input
+-- to the file. Core calls this when the read is done: put the PSET's own input back
+local function pset_read(filename)
+  local fd = io.open(filename, 'r')
+  if not fd then return end
+  for line in fd:lines() do
+    local v = tonumber(line:match('^"tm_src"%s*:%s*(%d+)'))
+    if v then params:set('tm_src', v); break end
+  end
+  fd:close()
+end
+
 function init()
   add_params()
   load_last()
+  params.action_read = pset_read
 
   state.ready = true
+  state.restoring = true
   params:bang()
+  state.restoring = false
 
   -- the engine supplies the dry signal itself (for MIX and DRY KILL), so mute
   -- the system input monitor while temper runs. audio.level_monitor sets the

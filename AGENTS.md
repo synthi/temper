@@ -122,7 +122,8 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - `tm_wet_on`, `tm_loop_on`, `tm_freeze` and `tm_dub` are binary toggles with `set_save(false)`.
 - The dip switches are binary toggles.
 - Keep existing IDs and option orders stable, because PSETs and PMAPs depend on them.
-- **Last settings** (2026-12-21): `cleanup` writes every saved `tm_` param to `norns.state.data .. 'last.pset'` (own writer: `params:write` would include system params such as `monitor_level`, the user's mix). `init` reads it silently before `params:bang()`, so actions run once. `tm_startup` (1 last settings, 2 defaults) has `set_save(false)` so PSETs don't carry it, but the file always does. A restored file comes back with `tm_file_play` 0. Unknown ids and bad values are skipped (pcall), so they keep their defaults. Power loss without cleanup loses the session's changes.
+- **Last settings** (2026-12-21): `cleanup` writes every saved `tm_` param to `norns.state.data .. 'last.pset'` (own writer: `params:write` would include system params such as `monitor_level`, the user's mix). `init` reads it silently before `params:bang()`, so actions run once. `tm_startup` (1 last settings, 2 defaults) has `set_save(false)` so PSETs don't carry it, but the file always does. A restored file comes back with `tm_file_play` 0. Unknown ids and bad values are skipped (pcall), so they keep their defaults. Power loss without cleanup loses the session's changes. With `defaults`, only `SETUP` (startup, splash, MIDI footswitches) is restored.
+- **The file param switches a jack input to file only when picked by hand** (2026-12-22): a restore keeps the saved `tm_src`. `state.restoring` covers `init`'s bang; `params.action_read` covers PSETs, which set `tm_src` before `tm_file`.
 
 **`apply()`** recomputes every derived engine value through `lib/dsp.lua` and sends only what changed (`sent` cache). Every param action calls it.
 

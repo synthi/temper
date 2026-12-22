@@ -174,7 +174,7 @@ Starting points; adjust to taste.
 - **MIDI footswitches** (PARAMS > temper > midi footswitches): assign a CC or a note to the wet (K2) and loop (K3) footswitches, or use **learn** and press your pedal. They tap, hold and latch exactly like the keys. Use a momentary footswitch.
 - **Knobs over MIDI**: every control is a norns parameter, so you can map any of them in PARAMS > MAP.
 - **Presets**: save and load PSETs from the PARAMS menu. Channel on/off, freeze and overdub aren't saved.
-- **Last settings**: temper comes back as you left it, with both channels off. Set PARAMS > temper > on start to _defaults_ to start fresh instead.
+- **Last settings**: temper comes back as you left it, with both channels off. Set PARAMS > temper > on start to _defaults_ to start fresh instead; your MIDI footswitch setup is kept.
 
 ## If something sounds wrong
 

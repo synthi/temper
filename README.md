@@ -111,7 +111,9 @@ On the SOURCE page, turning E3 on **file** opens the file browser in `dust/audio
 
 Every control is a norns param (`PARAMS > temper`), so all of them can be MIDI-mapped and saved in PSETs. Channel on/off, freeze and overdub are not saved.
 
-temper remembers its last settings: they're saved when you leave the script and come back on the next start, with the channels off (like a pedal). A loaded audio file comes back loaded but stopped. Set `PARAMS > on start` to _defaults_ to start from the factory settings instead. The settings go to `dust/data/temper/last.pset`, not to a PSET slot.
+temper remembers its last settings: they're saved when you leave the script and come back on the next start, with the channels off (like a pedal). A loaded audio file comes back loaded but stopped. Set `PARAMS > temper > on start` to _defaults_ to start from the factory settings instead; your MIDI footswitch setup is kept either way. The settings go to `dust/data/temper/last.pset`, not to a PSET slot.
+
+A short splash plays on start. Any key or encoder skips it, and `PARAMS > temper > splash` turns it off.
 
 ## MIDI footswitches
 
@@ -127,7 +129,7 @@ A CC counts as pressed at values 64 and up, and released below 64; a note is pre
 
 - **input** chooses the jack, a file, or both.
 - Files can be mono or stereo, and they loop.
-- Loading a file while the input is set to _jack_ switches the input to _file_.
+- Choosing a file while the input is set to _jack_ switches the input to _file_. Restarting temper or loading a PSET keeps the input you saved.
 - Turn on MISO for a mono instrument in the left input.
 
 ## As an effect for other scripts (fx mod)
@@ -157,35 +159,10 @@ How the effect differs from the script:
 - **The wet channel starts on**, so the effect is audible as soon as it is placed.
 - There's no file or jack source: the effect processes the script's audio. MISO still turns a mono left channel into stereo.
 - The MIX ramp target doesn't exist, because MIX belongs to the fx mod. The other five targets work, and ramping runs inside SuperCollider.
+- The ramp can't follow the norns clock: its period is always in seconds.
 - The effect has one copy (one set of loop and delay buffers).
-- **CPU.** The effect runs all three wet modes at once, so it can switch between them without losing anything. Measured on a computer, it needs roughly twice the CPU of the temper script. Check the CPU meter on your norns before stacking it with other effects.
+- **CPU.** In the rack, only the selected wet mode runs. The v1 frameworks run all three at once, so the effect needs more CPU there. It hasn't been measured on a norns yet: check the CPU meter before stacking it with other effects.
 
-## Files
+## Development
 
-- `temper.lua`: params, controls, ramping, engine sync
-- `lib/dsp.lua`: pure knob → DSP mapping (unit-testable)
-- `lib/screens.lua`: all drawing
-- `lib/Engine_Temper.sc`: the SuperCollider engine; its class methods hold the DSP, shared with the fx mod effect
-- `lib/FxTemper.sc`, `lib/mod.lua`, `lib/mod_menu.lua`: the fx mod effect and its SYSTEM > MODS page
-- `test/`: desktop tests. norns' script browser ignores folders named `test`.
-
-## Testing on a computer
-
-```sh
-test/run_tests.sh path/to/norns-checkout
-```
-
-The runner does these things:
-
-- Unit-tests `lib/dsp.lua`.
-- Runs `temper.lua` against the real norns params code of both stable v2.9.4 and master, with a stubbed screen, engine and clock. It goes through init, every page (normal and alt), the encoders, the footswitch taps, holds and latches, routing, ramping, file loading and cleanup.
-- If SuperCollider is installed, it compiles the engine and renders a 24 s scripted performance on a dummy JACK server. It checks for NaN/inf, clipping and node leaks, then verifies the core behavior:
-  - frozen delay, reverb and slip hold their level;
-  - halving the clock drops a stored loop exactly one octave;
-  - the loop period equals the loop length divided by the sample rate.
-- Tests the fx mod effect against checkouts of the fx mod beside this one (`../fx-vehka-v2` for the rack, `../fx` for v1; set `FX_RACK` or `FX_V1` for other locations, and missing ones are skipped):
-  - `lib/mod.lua` and the MODS page run against the real framework Lua. They're checked for the params, the defaults the synth expects, the slot, every control on every page, and the K3 footswitches.
-  - SuperCollider checks that its knob mapping matches `lib/dsp.lua` value for value, and renders the effect offline (freeze, every mode, loop pitch at half clock).
-  - It also runs the effect inside the rack's wrapper and in both v1 frameworks.
-
-To preview the screen layout on a computer, `test/render_pages.lua` draws every page with an approximate font and `test/render_sheet.py` combines them into a PNG.
+`test/run_tests.sh path/to/norns-checkout` runs the desktop tests; the sound checks need SuperCollider. The code layout, the design and what the tests cover are in [AGENTS.md](AGENTS.md).
