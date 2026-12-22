@@ -139,7 +139,7 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 
 - One `clock.run` at 30 Hz drives ramping and redraws (every other tick, or when dirty).
 - `redraw()` is wrapped in `pcall` so a drawing error logs once and can't freeze the UI.
-- `fileselect` swaps the global `redraw` for a no-op, which is why the loop must call the global `redraw()`.
+- **The file browser** (2026-12-22 owner report: it flashed, then the page came back). `fileselect.enter` sets `redraw` to a no-op, but then calls `norns.menu.init()`, which outside the menu runs `_menu.set_mode(false)` and puts `norns.script.redraw` back (v2.9.4 and master alike). A script that redraws on a timer then paints over the browser, which stays open underneath with the keys. So the loop skips drawing while `state.browsing` (set before `enter`, cleared in its callback). The harness's fileselect stub does what core does and checks nothing is drawn while it's open. Only temper opens the browser from its own page; from the PARAMS menu core keeps `redraw` off.
 
 **Keys.**
 

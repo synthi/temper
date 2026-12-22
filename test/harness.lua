@@ -117,12 +117,21 @@ end
 local function midi_in(port, ...) local dev = devices[port]; if dev and dev.event then dev.event({...}) end end
 
 -- libraries
-local fs_cb
-package.preload['fileselect'] = function() return {enter = function(dir, cb) fs_cb = cb end} end
+-- fileselect as core does it (v2.9.4 and master): enter takes key/enc and sets redraw to a
+-- no-op, then norns.menu.init() (play mode) puts the script's redraw back. A script that
+-- redraws on a timer would then paint over the browser
+local fs_cb, script_redraw
+package.preload['fileselect'] = function() return {enter = function(dir, cb)
+  local k, e = key, enc
+  key, enc = function() end, function() end
+  redraw = script_redraw
+  fs_cb = function(path) key, enc, redraw = k, e, script_redraw; cb(path) end
+end} end
 function include(p) return dofile(PROJ .. '/' .. p .. '.lua') end
 
 -------------------------------------------------------------------------------
 dofile(PROJ .. '/temper.lua')
+script_redraw = redraw
 assert(engine.name == nil or true)
 init()
 print('init ok; engine messages at startup: ' .. #sent)
@@ -342,6 +351,10 @@ for _ = 1, 3 do enc(2, -1) end
 enc(2, 2) -- 'file'
 enc(3, 1)
 assert(fs_cb, 'fileselect opened')
+-- while the browser is open temper draws nothing (the browser owns the screen)
+local before = draws
+advance(0.5)
+assert(draws == before, 'temper drew over the file browser: ' .. (draws - before) .. ' calls')
 fs_cb('cancel')
 local f = io.open(_path.audio .. 'test.wav', 'w'); f:write('x'); f:close()
 fs_cb(_path.audio .. 'test.wav')

@@ -92,6 +92,7 @@ local state = {
   file_name = nil,
   ready = false,
   splash = nil,      -- time the splash started; nil once it's over
+  browsing = false,  -- the file browser is open (temper must not draw)
   time = 0,
 }
 
@@ -604,7 +605,12 @@ local function list_enc(page, items, n, d)
   elseif n == 3 then
     local it = items[state.sel[page]]
     if it.id == 'tm_file' then
+      -- the browser takes the keys, encoders and screen. But fileselect.enter then calls
+      -- norns.menu.init(), which (outside the menu) gives the script its redraw back, so the
+      -- UI clock would paint this page over the browser: it holds off until the browser closes
+      state.browsing = true
       fileselect.enter(_path.audio, function(path)
+        state.browsing = false
         if path and path ~= 'cancel' then params:set('tm_file', path) end
         screen_dirty = true
       end)
@@ -865,7 +871,7 @@ function init()
       if state.splash and state.time - state.splash >= SPLASH_TIME then end_splash() end
       frame = frame + 1
       -- animate at 15 fps; redraw sooner when something changed
-      if screen_dirty or frame % 2 == 0 then
+      if not state.browsing and (screen_dirty or frame % 2 == 0) then
         -- a drawing error must not kill this loop (it also drives ramping)
         local ok, err = pcall(redraw)
         if not ok and err ~= last_draw_error then
