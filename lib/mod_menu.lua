@@ -249,28 +249,33 @@ return function(unavailable)
     st.engaged = eng
   end
 
-  local previous -- the script's osc.event, if it has one
-  local function on_osc(path, args, from)
-    if path == '/fx_temper/tele' then
-      if open and ready() then
-        on_tele(args)
-        mods.menu.redraw()
-      end
-    elseif previous then
-      previous(path, args, from)
+  local function on_reading(args)
+    if open and ready() then
+      on_tele(args)
+      mods.menu.redraw()
     end
   end
   -- osc.event is one slot that belongs to the script: chain what is there, and look again on
-  -- every input in case a script was started meanwhile
+  -- every input in case a script was started meanwhile. Each time we chain, it's a new handler
+  -- with its own link to the one before: if something hooks in on top of ours, the old one stays
+  -- in the chain and still passes the script's messages on.
+  local handler, previous
   local function listen()
-    if osc.event ~= on_osc then
-      previous = osc.event
-      osc.event = on_osc
+    if handler and osc.event == handler then return end
+    local below = osc.event
+    handler = function(path, args, from)
+      if path == '/fx_temper/tele' then
+        on_reading(args)
+      elseif below then
+        below(path, args, from)
+      end
     end
+    previous = below
+    osc.event = handler
   end
   local function unlisten()
-    if osc.event == on_osc then osc.event = previous end
-    previous = nil
+    if handler and osc.event == handler then osc.event = previous end
+    handler, previous = nil, nil
   end
 
   local function message(lines)
