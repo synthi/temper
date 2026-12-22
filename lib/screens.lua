@@ -8,6 +8,7 @@
 --              the others dim. nil (the script) draws every control bright
 --   v.slot     the fx slot's name, shown on the CLOCK page
 --   v.mix_note replaces the MIX value (a send has no dry/wet)
+--   v.ramp_period / v.ramp_sync  the ramp's period text and clock sync (the script)
 
 local S = {}
 
@@ -94,10 +95,11 @@ end
 
 ------------------------------------------------------------------ chrome
 
-local function header(v, sub, sub_id)
-  text(1, 7, v.pages[v.page], 15)
+local function header(v, sub, sub_id, title)
+  title = title or v.pages[v.page]
+  text(1, 7, title, 15)
   if sub then
-    text(screen.text_extents(v.pages[v.page]) + 5, 7, sub, (v.focus and v.focus == sub_id) and 15 or 6)
+    text(screen.text_extents(title) + 5, 7, sub, (v.focus and v.focus == sub_id) and 15 or 6)
   end
   for i = 1, #v.pages do
     local x = 128 - (#v.pages - i + 1) * 5
@@ -122,13 +124,40 @@ local function loop_led(v)
   return 13
 end
 
+local function khz_short(v)
+  return string.format('%gk', v.khz < 10 and math.floor(v.khz * 10 + 0.5) / 10 or math.floor(v.khz + 0.5))
+end
+
+-- the home page's footer: what the looper holds (playing) or is hearing (listening),
+-- squeezed between the two LEDs. Listening, the newest audio arrives at the right
+local function mini_wave(v, x0, x1, mid, hh)
+  local n, cols = x1 - x0, v.wave_cols
+  local engaged = v.on('tm_loop_on')
+  for i = 0, n - 1 do
+    local a = v.wave[math.floor(i * cols / n) + 1] or 0
+    local h = math.floor(math.min(1, math.sqrt(a) * 2.2) * hh + 0.5)
+    screen.level(engaged and 8 or 4)
+    screen.rect(x0 + i, mid - h, 1, h * 2 + 1)
+    screen.fill()
+  end
+  if engaged then
+    local px = x0 + math.floor(v.meters.pos * n)
+    screen.level(v.on('tm_dub') and 15 or 12)
+    screen.rect(px, mid - hh - 1, 1, hh * 2 + 3)
+    screen.fill()
+  end
+end
+
 local function footer(v)
   dot(4, 60, 2.5, wet_led(v))
   text(9, 63, 'WET', v.on('tm_wet_on') and 12 or 4)
   dot(124, 60, 2.5, loop_led(v))
   text_r(119, 63, 'LOOP', v.on('tm_loop_on') and 12 or 4)
-  local mid = string.format('%gk', v.khz < 10 and math.floor(v.khz * 10 + 0.5) / 10 or math.floor(v.khz + 0.5))
-  text_c(64, 63, mid .. ' ' .. v.D.ROUTINGS[v.get('tm_routing')], 5)
+  if v.pages[v.page] == 'HOME' then
+    mini_wave(v, 28, 100, 60, 3)
+  else
+    text_c(64, 63, khz_short(v) .. ' ' .. v.D.ROUTINGS[v.get('tm_routing')], 5)
+  end
 end
 
 ------------------------------------------------------------------ WET
@@ -451,7 +480,7 @@ end
 
 local function draw_ramp(v)
   local bounce = v.on('tm_bounce')
-  header(v, bounce and 'bounce' or 'ramp')
+  header(v, (bounce and 'bounce' or 'ramp') .. (v.ramp_sync and ' clock' or ''))
   local x0, y0, w, h = 3, 12, 66, 28
   local shape = v.get('tm_ramp_wave')
   local preview = {0.2, 0.85}
@@ -483,7 +512,8 @@ local function draw_ramp(v)
     text(76, 18, 'mode', 6) text(76, 26, bounce and 'bounce' or 'ramp', lvl('tm_bounce'))
     text(76, 35, 'sweep', 6) text(76, 43, v.str('tm_sweep'), lvl('tm_sweep'))
   else
-    text(76, 18, 'period', 6) text(76, 26, v.str('tm_ramp_period'), lvl('tm_ramp_period'))
+    text(76, 18, v.ramp_sync and 'beats' or 'period', 6)
+    text(76, 26, v.ramp_period or v.str('tm_ramp_period'), lvl('tm_ramp_period'))
     text(76, 35, 'wave', 6) text(76, 43, v.str('tm_ramp_wave'), lvl('tm_ramp_wave'))
   end
 end
@@ -547,9 +577,63 @@ local function draw_dips(v)
   text(3, 53, d.desc, 6)
 end
 
+------------------------------------------------------------------ HOME
+
+-- a small knob with its label and value beside it (the home page's panel)
+local function panel_knob(x, y, val, label, value, lit)
+  knob(x, y, 6, val, lit)
+  text(x + 9, y - 1, label, lit and 15 or 6)
+  text(x + 9, y + 6, value, lit and 12 or 5)
+end
+
+-- the pedal's top panel at a glance: the wet channel on the left, MIX and CLOCK in
+-- the middle (E3 and E2 play them here), the micro-looper on the right; the footer
+-- shows what the looper hears
+local function draw_home(v)
+  header(v, nil, nil, 'temper')
+  local m = v.wet_mode
+  local wet_on, loop_on = v.on('tm_wet_on'), v.on('tm_loop_on')
+  local cols = {6, 49, 92}
+  local function title(x, s, lit) text(x - 5, 15, s, lit and 12 or 4) end
+  title(cols[1], v.on('tm_freeze') and 'FROZEN' or v.D.WET_MODES[m], wet_on)
+  title(cols[2], v.D.ROUTINGS[v.get('tm_routing')], v.alt or (wet_on and loop_on))
+  title(cols[3], v.on('tm_dub') and 'OVERDUB' or v.D.LOOP_MODES[v.get('tm_loop_mode')], loop_on)
+
+  -- wet: TIME and MODIFY, named for the mode
+  local tsec = v.D.seconds(v.wet.timeFrames, v.rate)
+  local t_lbl, m_lbl, m_val
+  if m == 1 then t_lbl, m_lbl, m_val = 'SIZE', 'SMEAR', pct(v.eff('tm_wet_modify'))
+  elseif m == 2 then t_lbl, m_lbl, m_val = 'TIME', 'FDBK', v.wet.fb >= 1 and 'inf' or pct(v.wet.fb)
+  else
+    t_lbl, m_lbl, m_val = 'WIN', 'SPEED', slip_label(v)
+    if m_val == 'neutral' then m_val = '0st' end
+  end
+  local dim = v.focus ~= nil
+  panel_knob(cols[1], 24, v.eff('tm_wet_time'), t_lbl, fmt_sec(tsec), dim and hi(v, 'tm_wet_time'))
+  panel_knob(cols[1], 43, v.eff('tm_wet_modify'), m_lbl, m_val, dim and hi(v, 'tm_wet_modify'))
+
+  -- middle: what E3 and E2 play on this page, drawn bright. Held K1: what K1 + E1/E2/E3
+  -- play (routing, in the title; balance; the loop's half length), as on the CLOCK page
+  if v.alt then
+    panel_knob(cols[2], 24, v.get('tm_balance'), 'BAL',
+      (v.str('tm_balance'):gsub('loop ', 'L'):gsub('wet ', 'W')), hi(v, 'tm_balance'))
+    panel_knob(cols[2], 43, v.on('tm_loop_half') and 0.5 or 1, 'LOOP',
+      v.on('tm_loop_half') and 'half' or 'full', hi(v, 'tm_loop_half'))
+  else
+    panel_knob(cols[2], 24, v.eff('tm_mix'), 'MIX', v.mix_note or pct(v.eff('tm_mix')), hi(v, 'tm_mix'))
+    panel_knob(cols[2], 43, v.eff('tm_clock'), 'CLOCK', khz_short(v), hi(v, 'tm_clock'))
+  end
+
+  -- loop: LENGTH and MODIFY, named for the mode
+  local l1, v1, l2, v2 = loop_labels(v)
+  panel_knob(cols[3], 24, v.eff('tm_loop_length'), l1, v1, dim and hi(v, 'tm_loop_length'))
+  panel_knob(cols[3], 43, v.eff('tm_loop_modify'), l2, v2, dim and hi(v, 'tm_loop_modify'))
+end
+
 ------------------------------------------------------------------ dispatch
 
 local PAGES = {
+  HOME = draw_home,
   WET = draw_wet,
   LOOP = draw_loop,
   CLOCK = draw_clock,

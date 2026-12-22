@@ -42,7 +42,7 @@ temper mutes the system input **monitor** while it runs, because the engine supp
 
 | Control | Action                                                                    |
 | ------- | ------------------------------------------------------------------------- |
-| E1      | page: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE                        |
+| E1      | page: HOME, WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE                  |
 | E2 / E3 | the page's two main controls                                              |
 | hold K1 | alt layer (see below)                                                     |
 | K2 tap  | wet channel on/off                                                        |
@@ -52,20 +52,22 @@ temper mutes the system input **monitor** while it runs, because the engine supp
 
 | Page                 | E2 / E3           | K1 + E1 / E2 / E3                     |
 | -------------------- | ----------------- | ------------------------------------- |
+| HOME                 | CLOCK / MIX       | routing / level balance / loop length |
 | WET                  | TIME / MODIFY     | mode / tone / stereo width            |
 | LOOP                 | LENGTH / MODIFY   | mode / fade / direct micro-loop       |
 | CLOCK                | CLOCK / MIX       | routing / level balance / loop length |
-| RAMP                 | period / waveform | — / bounce or ramp / sweep            |
+| RAMP                 | period / waveform | free or clock / bounce or ramp / sweep |
 | HIDDEN, DIPS, SOURCE | select / change   | —                                     |
 
 On the SOURCE page, turning E3 on **file** opens the file browser in `dust/audio`.
 
 ## Pages
 
+- **HOME**: the whole pedal at a glance, laid out like its top panel: the wet channel's TIME and MODIFY on the left, MIX and CLOCK in the middle (E3 and E2 play them here), the looper's LENGTH and MODIFY on the right. Each column is titled with its mode (FROZEN or OVERDUB while held), and between the WET and LOOP lights runs what the looper hears, or holds with its playhead once it plays. You can perform from this page alone: K2/K3 for the channels, E2/E3 for CLOCK and MIX.
 - **WET**: the tap cluster, echo train or sliding grain windows, drawn live. Each knob shows its value in real units (ms, feedback, semitones).
 - **LOOP**: the loop waveform (built from what the looper actually heard), the playhead, and the env slice or stretch grain window. While listening, the newest audio scrolls in from the right.
 - **CLOCK**: the harmonised step ladder, kHz, loop length, routing diagram, MIX, and in / wet / loop meters.
-- **RAMP**: the modulation shape with a moving dot and the active targets.
+- **RAMP**: the modulation shape with a moving dot and the active targets. K1 + E1 makes the ramp follow the norns clock: E2 then sets its period in beats (1/4 to 32) instead of seconds, and a bouncing ramp stays locked to the beat. The tempo comes from `PARAMS > CLOCK` (internal, MIDI, Link or crow).
 - **HIDDEN**: the hidden options.
 - **DIPS**: all 16 dip switches, drawn as a switch bank.
 - **SOURCE**: jack and/or audio file input.
@@ -106,6 +108,16 @@ On the SOURCE page, turning E3 on **file** opens the file browser in `dust/audio
 Every control is a norns param (`PARAMS > temper`), so all of them can be MIDI-mapped and saved in PSETs. Channel on/off, freeze and overdub are not saved.
 
 temper remembers its last settings: they're saved when you leave the script and come back on the next start, with the channels off (like a pedal). A loaded audio file comes back loaded but stopped. Set `PARAMS > on start` to _defaults_ to start from the factory settings instead. The settings go to `dust/data/temper/last.pset`, not to a PSET slot.
+
+## MIDI footswitches
+
+A MIDI footswitch, pad or key can work exactly like K2 and K3: tap for wet on/off or loop play/listen, hold for freeze or overdub, and LATCH applies. Set it up in `PARAMS > temper > midi footswitches`:
+
+- **device** and **channel** (_any_ or 1–16).
+- **wet (K2)** and **loop (K3)**: _off_, a CC number or a note.
+- **learn**: choose _wet (K2)_ or _loop (K3)_, then press the pedal. The first CC or note that arrives is assigned, and learn switches itself off.
+
+A CC counts as pressed at values 64 and up, and released below 64; a note is pressed from note on to note off. Use a **momentary** footswitch: a latching one sends "down" on one press and "up" on the next, which reads as a long hold. For knobs, use norns' own mapping (`PARAMS > MAP`): every temper control can be mapped there.
 
 ## Sources
 

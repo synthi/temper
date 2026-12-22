@@ -129,6 +129,7 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - `ramp_tick` runs on the 30 Hz UI clock and writes `state.mods[id]`.
 - `eff(id)` returns the modulated value, so stored params are never overwritten.
 - Bounce is a continuous LFO; ramp is a one-shot when the first channel turns on.
+- **Clock sync** (2026-12-21): `tm_ramp_sync` 2 takes the period from `tm_ramp_beats` (`RAMP_BEATS`, 1/4..32) × `clock.get_beat_sec()`. A bouncing ramp then reads its phase from `clock.get_beats()`, so it stays on the beat. The fx effect's ramp (in the synth) doesn't sync yet.
 
 **UI loop.**
 
@@ -137,6 +138,9 @@ Slip windows are capped at 0.45 × the slip buffer because reverse 2x reads back
 - `fileselect` swaps the global `redraw` for a no-op, which is why the loop must call the global `redraw()`.
 
 **Keys.**
+
+- K2/K3 and the MIDI footswitches share `press(n)`/`release(n)`: one state per footswitch, so a key and a pedal pressed together tap once, and a resent CC 127 doesn't restart the hold.
+- **MIDI footswitches** (2026-12-21): `tm_midi_dev`, `tm_midi_ch` (1 any, else channel + 1), `tm_midi_wet`/`tm_midi_loop` (one number each: 0 off, 1..128 CC 0..127, 129..256 note 0..127; CC >= 64 = down), `tm_midi_learn` (not saved; the next CC/note down is assigned). Knobs are left to PMAP.
 
 - K1 held (past norns' ~0.25 s) is the alt layer.
 - K2 and K3 act as footswitches: release before 0.35 s for tap, hold for freeze/dub, and the LATCH dip makes holds toggle.
@@ -202,7 +206,9 @@ Built on the lessons of `../shallows` and `../wilco` (read their AGENTS.md befor
 
 ### Screens (`lib/screens.lua`)
 
-Pages: WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE. The mods page uses all of them except SOURCE.
+Pages: HOME, WET, LOOP, CLOCK, RAMP, HIDDEN, DIPS, SOURCE. The mods page uses all of them except HOME and SOURCE (`mod_menu.lua` has its own page list).
+
+- **HOME** (2026-12-21, the "signature" screen the owner asked for): the pedal's top panel. Three columns of two `panel_knob`s (r 6, label and value at x + 9): wet TIME/MODIFY, MIX/CLOCK (bright: E3/E2 play them, `ENC.HOME = ENC.CLOCK`), loop LENGTH/MODIFY (dim). Column titles are the modes (FROZEN/OVERDUB while held); held K1 swaps the middle to BAL and the loop's half length and lights the routing title. The footer's middle shows `mini_wave` (the `v.wave` columns squeezed to 72 px, playhead when playing) instead of kHz/routing.
 
 - **Header:** page name plus a subtitle, page dots and "ALT".
 - **Footer:** the WET and LOOP "LEDs".
@@ -233,7 +239,7 @@ The runner's stages:
    - The engine stub rejects NaN/inf.
    - Clock is a manual scheduler.
 
-   It covers init, every page and alt layer, every encoder, a sweep of every 0–1 knob through 101 positions on all pages, the wet × loop mode matrix, footswitch tap/hold/latch, routing gains, ramping, fileselect and file loading, cleanup, and binary encoders.
+   It covers init, every page and alt layer (8 pages), every encoder, MIDI footswitches (learn, CC and note, tap/hold/latch, channel, device switch, key + pedal together), ramp clock sync, the home page's encoders, a sweep of every 0–1 knob through 101 positions on all pages, the wet × loop mode matrix, footswitch tap/hold/latch, routing gains, ramping, fileselect and file loading, cleanup, and binary encoders.
 3. **SuperCollider**, if `sclang` is installed:
    - Compiles the engine with `test/sc/CroneEngineStub.sc.txt`. The `.txt` extension is deliberate: norns compiles every `.sc` under `dust/`, and a second `CroneEngine` class broke SuperCollider startup on the device. Never rename it to `.sc` in the repo.
    - `test_engine.scd` renders a 24 s scripted performance covering every mode and command. `analyze.py` then checks for no NaN/inf, a peak below 1 and per-segment levels.

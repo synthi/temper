@@ -10,6 +10,8 @@
 -- hold K1 + E1/E2/E3: alt controls
 -- K2 wet:  tap on/off, hold freeze
 -- K3 loop: tap play/listen, hold dub
+-- a MIDI footswitch can do K2/K3:
+-- PARAMS > midi footswitches
 
 engine.name = 'Temper'
 
@@ -17,8 +19,11 @@ local D = include('lib/dsp')
 local Screens = include('lib/screens')
 local fileselect = require 'fileselect'
 
-local PAGES = {'WET', 'LOOP', 'CLOCK', 'RAMP', 'HIDDEN', 'DIPS', 'SOURCE'}
+local PAGES = {'HOME', 'WET', 'LOOP', 'CLOCK', 'RAMP', 'HIDDEN', 'DIPS', 'SOURCE'}
 local HOLD_TIME = 0.35
+-- the ramp's period in beats of the norns clock, when it follows the clock
+local RAMP_BEATS = {0.25, 0.5, 1, 2, 4, 8, 16, 32}
+local RAMP_BEAT_NAMES = {'1/4 beat', '1/2 beat', '1 beat', '2 beats', '4 beats', '8 beats', '16 beats', '32 beats'}
 local HIST_SIZE = 2400   -- ~80 s of listen-amplitude history at 30 Hz
 local WAVE_COLS = 84
 
@@ -249,6 +254,14 @@ local function pedal_was_off()
   return not on('tm_wet_on') and not on('tm_loop_on')
 end
 
+-- seconds per ramp cycle: the period param, or beats of the norns clock
+local function ramp_period()
+  if params:get('tm_ramp_sync') == 2 then
+    return RAMP_BEATS[params:get('tm_ramp_beats')] * clock.get_beat_sec()
+  end
+  return params:get('tm_ramp_period')
+end
+
 local function ramp_tick(dt)
   local any = false
   for _, t in ipairs(RAMP_TARGETS) do
@@ -263,14 +276,19 @@ local function ramp_tick(dt)
   end
   local r = state.ramp
   local bounce = on('tm_bounce')
-  local period = params:get('tm_ramp_period')
+  local period = ramp_period()
   local v
   if bounce then
-    r.phase = r.phase + dt / period
-    if r.phase >= 1 then
-      r.phase = r.phase - 1
-      r.rnd = {r.rnd[2], math.random()}
+    local ph
+    if params:get('tm_ramp_sync') == 2 then
+      -- locked to the clock's beats, so the cycle lands on the bar like the clock's other users
+      local beats = RAMP_BEATS[params:get('tm_ramp_beats')]
+      ph = (clock.get_beats() % beats) / beats
+    else
+      ph = r.phase + dt / period
     end
+    if ph >= 1 or ph < r.phase - 0.5 then r.rnd = {r.rnd[2], math.random()} end
+    r.phase = ph % 1
     v = D.wave(params:get('tm_ramp_wave'), r.phase, r.rnd)
   elseif r.oneshot then
     r.oneshot = math.min(1, r.oneshot + dt / period)
@@ -289,6 +307,108 @@ local function ramp_tick(dt)
     end
   end
   apply()
+end
+
+------------------------------------------------------------------ footswitches (K2/K3, MIDI)
+
+local function toggle(id) params:set(id, 1 - params:get(id)) end
+
+local function tap(n)
+  local was_off = pedal_was_off()
+  if n == 2 then toggle('tm_wet_on') else toggle('tm_loop_on') end
+  if was_off and not pedal_was_off() and not on('tm_bounce') then
+    state.ramp.oneshot = 0
+  end
+end
+
+local function hold_start(n)
+  local id = n == 2 and 'tm_freeze' or 'tm_dub'
+  if on('tm_latch') then toggle(id) else params:set(id, 1) end
+end
+
+local function hold_end(n)
+  if not on('tm_latch') then
+    params:set(n == 2 and 'tm_freeze' or 'tm_dub', 0)
+  end
+end
+
+-- a footswitch (n = 2 wet, 3 loop) goes down / up: K2/K3 and the MIDI footswitches
+-- share this, so a pedal taps, holds and latches exactly like the keys. A repeated
+-- "down" (controllers that resend CC 127) is ignored until the switch comes up
+local function press(n)
+  local k = state.keys[n]
+  if k.down then return end
+  k.down, k.held = true, false
+  k.clock = clock.run(function()
+    clock.sleep(HOLD_TIME)
+    k.clock = nil
+    k.held = true
+    hold_start(n)
+  end)
+  screen_dirty = true
+end
+
+local function release(n)
+  local k = state.keys[n]
+  if not k.down then return end
+  k.down = false
+  if k.clock then
+    clock.cancel(k.clock)
+    k.clock = nil
+  end
+  if k.held then hold_end(n) else tap(n) end
+  k.held = false
+  screen_dirty = true
+end
+
+-- MIDI: a footswitch is a CC (>= 64 pressed) or a note (on pressed, off released),
+-- stored as one number: 0 off, 1..128 CC 0..127, 129..256 note 0..127
+local musicutil = require 'musicutil'
+local midi_dev
+
+local function midi_port_name(i)
+  local p = midi.vports and midi.vports[i]
+  return (p and p.name) or 'none'
+end
+
+local function midi_ctl_name(code)
+  if code <= 0 then return 'off' end
+  if code <= 128 then return 'cc ' .. (code - 1) end
+  return 'note ' .. musicutil.note_num_to_name(code - 129, true)
+end
+
+local function on_midi(data)
+  local msg = midi.to_msg(data)
+  local ch = params:get('tm_midi_ch')
+  if ch > 1 and msg.ch ~= ch - 1 then return end
+  local code, down
+  if msg.type == 'cc' then code, down = msg.cc + 1, msg.val >= 64
+  elseif msg.type == 'note_on' then code, down = msg.note + 129, msg.vel > 0
+  elseif msg.type == 'note_off' then code, down = msg.note + 129, false
+  else return end
+  local learn = params:get('tm_midi_learn')
+  if learn > 1 then
+    if down then
+      params:set(learn == 2 and 'tm_midi_wet' or 'tm_midi_loop', code)
+      params:set('tm_midi_learn', 1)
+    end
+    return
+  end
+  for n, id in pairs({[2] = 'tm_midi_wet', [3] = 'tm_midi_loop'}) do
+    if params:get(id) == code then
+      if down then press(n) else release(n) end
+    end
+  end
+end
+
+local function midi_connect(i)
+  if midi_dev then midi_dev.event = nil end
+  midi_dev = midi.connect(i)
+  if midi_dev then midi_dev.event = on_midi end
+end
+
+local function midi_disconnect()
+  if midi_dev then midi_dev.event = nil; midi_dev = nil end
 end
 
 ------------------------------------------------------------------ params
@@ -385,10 +505,15 @@ local function add_params()
   params:add_option('tm_sync', 'sync', {'unsynced', 'loop to wet', 'wet to loop'}, 1)
   params:set_action('tm_sync', apply)
 
-  params:add_group('tm_ramp', 'ramping', 9)
+  params:add_group('tm_ramp', 'ramping', 11)
   params:add_control('tm_ramp_period', 'ramp period',
     controlspec.new(0.1, 60, 'exp', 0, 4, 's'))
   params:set_action('tm_ramp_period', function() screen_dirty = true end)
+  -- follow the norns clock (tempo from PARAMS > CLOCK, internal, MIDI, Link or crow)
+  params:add_option('tm_ramp_sync', 'ramp follows', {'free', 'clock'}, 1)
+  params:set_action('tm_ramp_sync', function() screen_dirty = true end)
+  params:add_option('tm_ramp_beats', 'ramp beats', RAMP_BEAT_NAMES, 5)
+  params:set_action('tm_ramp_beats', function() screen_dirty = true end)
   add_toggle('tm_bounce', 'bounce', 1)
   params:add_option('tm_sweep', 'sweep', {'bottom', 'top'}, 1)
   params:set_action('tm_sweep', apply)
@@ -434,32 +559,26 @@ local function add_params()
     if state.ready then engine.file('t_restart', 1) end
   end)
 
+  -- a MIDI footswitch (or any pad/key) as K2/K3. Each is off, a CC or a note:
+  -- 0 off, 1..128 CC 0..127, 129..256 note 0..127. CC >= 64 / note on = pressed
+  params:add_group('tm_midi', 'midi footswitches', 5)
+  local names = {}
+  for i = 1, 16 do names[i] = i .. ': ' .. midi_port_name(i) end
+  params:add_option('tm_midi_dev', 'device', names, 1)
+  params:set_action('tm_midi_dev', function(i) midi_connect(i) end)
+  params:add_option('tm_midi_ch', 'channel', {'any', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    '10', '11', '12', '13', '14', '15', '16'}, 1)
+  for _, f in ipairs({{'tm_midi_wet', 'wet (K2)'}, {'tm_midi_loop', 'loop (K3)'}}) do
+    params:add_number(f[1], f[2], 0, 256, 0, function(p) return midi_ctl_name(p:get()) end)
+  end
+  -- learn: the next CC or note that arrives becomes the chosen footswitch
+  params:add_option('tm_midi_learn', 'learn', {'-', 'wet (K2)', 'loop (K3)'}, 1)
+  params:set_save('tm_midi_learn', false)
+  params:set_action('tm_midi_learn', function() screen_dirty = true end)
+
   -- the last settings come back on the next start (saved on exit; footswitches excluded)
   params:add_option('tm_startup', 'on start', {'last settings', 'defaults'}, 1)
   params:set_save('tm_startup', false) -- a policy, not a sound: PSETs don't carry it
-end
-
------------------------------------------------------------------- footswitches (K2/K3)
-
-local function toggle(id) params:set(id, 1 - params:get(id)) end
-
-local function tap(n)
-  local was_off = pedal_was_off()
-  if n == 2 then toggle('tm_wet_on') else toggle('tm_loop_on') end
-  if was_off and not pedal_was_off() and not on('tm_bounce') then
-    state.ramp.oneshot = 0
-  end
-end
-
-local function hold_start(n)
-  local id = n == 2 and 'tm_freeze' or 'tm_dub'
-  if on('tm_latch') then toggle(id) else params:set(id, 1) end
-end
-
-local function hold_end(n)
-  if not on('tm_latch') then
-    params:set(n == 2 and 'tm_freeze' or 'tm_dub', 0)
-  end
 end
 
 ------------------------------------------------------------------ encoders
@@ -520,9 +639,11 @@ local ENC = {
   end,
   RAMP = function(n, d)
     if state.alt then
-      if n == 2 then delta('tm_bounce', d)
+      if n == 1 then params:delta('tm_ramp_sync', d)
+      elseif n == 2 then delta('tm_bounce', d)
       elseif n == 3 then params:delta('tm_sweep', d) end
-    elseif n == 2 then params:delta('tm_ramp_period', d)
+    elseif n == 2 then
+      params:delta(params:get('tm_ramp_sync') == 2 and 'tm_ramp_beats' or 'tm_ramp_period', d)
     elseif n == 3 then params:delta('tm_ramp_wave', d) end
   end,
   HIDDEN = function(n, d) list_enc('HIDDEN', HIDDEN, n, d) end,
@@ -541,6 +662,8 @@ local ENC = {
   end,
   SOURCE = function(n, d) list_enc('SOURCE', SOURCE, n, d) end,
 }
+-- the home page plays the performance controls: CLOCK and MIX (alt: routing, balance, half)
+ENC.HOME = ENC.CLOCK
 
 function enc(n, d)
   if n == 1 and not state.alt then
@@ -558,24 +681,7 @@ function key(n, z)
     screen_dirty = true
     return
   end
-  local k = state.keys[n]
-  if z == 1 then
-    k.held = false
-    k.clock = clock.run(function()
-      clock.sleep(HOLD_TIME)
-      k.clock = nil
-      k.held = true
-      hold_start(n)
-    end)
-  else
-    if k.clock then
-      clock.cancel(k.clock)
-      k.clock = nil
-    end
-    if k.held then hold_end(n) else tap(n) end
-    k.held = false
-  end
-  screen_dirty = true
+  if z == 1 then press(n) else release(n) end
 end
 
 ------------------------------------------------------------------ polls
@@ -653,6 +759,11 @@ local function view()
     wave = on('tm_loop_on') and state.wave or history_wave(loop_len),
     wave_cols = WAVE_COLS,
     ramp = state.ramp,
+    ramp_sync = params:get('tm_ramp_sync') == 2,
+    ramp_period = params:get('tm_ramp_sync') == 2
+      and (RAMP_BEAT_NAMES[params:get('tm_ramp_beats')]):gsub(' beats?', 'b')
+        .. string.format(' %dbpm', math.floor(clock.get_tempo() + 0.5))
+      or params:string('tm_ramp_period'),
     ramp_targets = RAMP_TARGETS,
     dips = DIPS,
     hidden = HIDDEN,
@@ -750,6 +861,7 @@ end
 
 function cleanup()
   if state.ready then save_last() end
+  midi_disconnect()
   if ui_clock then clock.cancel(ui_clock); ui_clock = nil end
   for _, p in ipairs(polls) do p:stop() end
   polls = {}

@@ -22,7 +22,9 @@ local R = dofile(PROJ .. '/test/raster_screen.lua')
 screen = R.screen
 engine = setmetatable({}, {__index = function() return function() end end})
 audio = setmetatable({}, {__index = function() return function() end end})
-clock = {run = function() return 1 end, sleep = function() end, cancel = function() end}
+clock = {run = function() return 1 end, sleep = function() end, cancel = function() end,
+  get_tempo = function() return 120 end, get_beat_sec = function() return 0.5 end, get_beats = function() return 0 end}
+midi = {vports = {}, connect = function() return {} end, to_msg = function() return {} end}
 local polls = {}
 poll = {set = function(n, cb) local p = {cb = cb, start = function() end, stop = function() end}; polls[n] = p; return p end}
 package.preload['fileselect'] = function() return {enter = function() end} end
@@ -39,16 +41,27 @@ end
 -- scenarios: page index, alt, setup
 params:set('tm_wet_on', 1); params:set('tm_loop_on', 1); params:set('tm_routing', 2)
 params:set('tm_mix', 1)
-local pages = {'wet', 'loop', 'clock', 'ramp', 'hidden', 'dips', 'source'}
+local pages = {'home', 'wet', 'loop', 'clock', 'ramp', 'hidden', 'dips', 'source'}
 for i, name in ipairs(pages) do
   enc(1, -10); enc(1, i - 1)
   dump(i .. '_' .. name)
   key(1, 1); dump(i .. '_' .. name .. '_alt'); key(1, 0)
 end
 params:set('tm_rt_time', 1); params:set('tm_rt_clock', 1)
-enc(1, -10); enc(1, 3); dump('4_ramp_targets')
-params:set('tm_clock', 0); enc(1, -10); enc(1, 2); dump('3_clock_low')
+enc(1, -10); enc(1, 4); dump('5_ramp_targets')
+params:set('tm_ramp_sync', 2); params:set('tm_ramp_beats', 8); dump('5_ramp_clock')
+params:set('tm_ramp_sync', 1)
+params:set('tm_clock', 0); enc(1, -10); enc(1, 3); dump('4_clock_low')
 -- stretch with the longest grain, playhead near the right edge: the grain box wraps to the left
 params:set('tm_loop_mode', 3); params:set('tm_loop_length', 1)
 polls.tm_pos.cb(0.9)
-enc(1, -10); enc(1, 1); dump('2_loop_stretch_wrap')
+enc(1, -10); enc(1, 2); dump('3_loop_stretch_wrap')
+
+-- the home page: playing (stretch, long labels), listening with slip, frozen + overdub
+enc(1, -10); dump('1_home_stretch')
+params:set('tm_loop_on', 0); params:set('tm_wet_mode', 3); params:set('tm_wet_modify', 0.5)
+params:set('tm_loop_mode', 1); params:set('tm_clock', 0.6); params:set('tm_mix', 0.35)
+dump('1_home_listening')
+params:set('tm_wet_mode', 1); params:set('tm_loop_on', 1); params:set('tm_freeze', 1); params:set('tm_dub', 1)
+params:set('tm_loop_mode', 2); polls.tm_pos.cb(0.3)
+dump('1_home_frozen_dub')

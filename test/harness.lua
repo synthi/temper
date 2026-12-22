@@ -74,6 +74,11 @@ function clock.run(fn)
 end
 function clock.sleep(s) coroutine.yield('sleep', s) end
 function clock.cancel(id) tasks[id] = nil end
+-- the norns clock at 120 bpm (its beats follow the manual scheduler's time)
+local TEMPO = 120
+function clock.get_tempo() return TEMPO end
+function clock.get_beat_sec() return 60 / TEMPO end
+function clock.get_beats() return now * TEMPO / 60 end
 local function advance(dt)
   local target = now + dt
   while true do
@@ -95,6 +100,21 @@ poll = {set = function(name, cb)
   polls[name] = p
   return p
 end}
+
+-- midi: 16 vports; a connected device remembers its event handler, so the test can send to it
+local devices = {}
+midi = {vports = {}}
+for i = 1, 16 do midi.vports[i] = {name = i == 1 and 'footswitch' or 'none'} end
+function midi.connect(i) devices[i] = devices[i] or {port = i}; return devices[i] end
+-- as core's midi.to_msg, for the messages the script uses
+function midi.to_msg(d)
+  local st, ch = d[1] & 0xf0, (d[1] & 0x0f) + 1
+  if st == 0xb0 then return {type = 'cc', cc = d[2], val = d[3], ch = ch} end
+  if st == 0x90 then return {type = d[3] > 0 and 'note_on' or 'note_off', note = d[2], vel = d[3], ch = ch} end
+  if st == 0x80 then return {type = 'note_off', note = d[2], vel = d[3], ch = ch} end
+  return {type = 'other', ch = ch}
+end
+local function midi_in(port, ...) local dev = devices[port]; if dev and dev.event then dev.event({...}) end end
 
 -- libraries
 local fs_cb
@@ -122,7 +142,7 @@ local function feed(v)
     if polls[n] then polls[n].cb(v) end
   end
 end
-for page = 1, 7 do
+for page = 1, 8 do
   for _, alt in ipairs({0, 1}) do
     key(1, alt)
     feed(math.random() * 0.5)
@@ -135,7 +155,7 @@ print('all pages drew; draw calls: ' .. draws)
 
 -- turn every encoder on every page, both layers
 enc(1, -10)
-for page = 1, 7 do
+for page = 1, 8 do
   for _, alt in ipairs({0, 1}) do
     key(1, alt)
     for n = 1, 3 do
@@ -157,7 +177,7 @@ for _, id in ipairs(knobs) do
   for i = 0, 100 do
     params:set(id, i / 100)
     params:delta(id, 0.37) -- land between quantum steps too
-    for page = 1, 7 do
+    for page = 1, 8 do
       enc(1, -10); enc(1, page - 1)
       for _, alt in ipairs({0, 1}) do key(1, alt); redraw(); key(1, 0) end
     end
@@ -169,10 +189,10 @@ for wm = 1, 3 do for lm = 1, 3 do
   params:set('tm_wet_mode', wm); params:set('tm_loop_mode', lm)
   for i = 0, 100, 3 do
     params:set('tm_wet_modify', i / 100); params:set('tm_loop_modify', i / 100)
-    for page = 1, 3 do enc(1, -10); enc(1, page - 1); redraw() end
+    for page = 1, 4 do enc(1, -10); enc(1, page - 1); redraw() end
   end
 end end
-print('knob sweep ok (' .. swept .. ' positions x 7 pages x 2 layers)')
+print('knob sweep ok (' .. swept .. ' positions x 8 pages x 2 layers)')
 
 -- wet modes x loop modes x clock extremes x classic/spread
 for wm = 1, 3 do for lm = 1, 3 do
@@ -208,6 +228,62 @@ params:set('tm_latch', 0)
 key(3, 1); advance(0.5); assert(params:get('tm_loop_on') == 1 and params:get('tm_dub') == 1); key(3, 0)
 print('footswitches ok')
 
+-- MIDI footswitches: a CC pedal (127 down, 0 up) and a note pad do K2/K3, tap, hold and latch
+assert(params:get('tm_midi_wet') == 0 and params:get('tm_midi_loop') == 0, 'MIDI footswitches start off')
+midi_in(1, 0xb0, 80, 127); midi_in(1, 0xb0, 80, 0)
+assert(params:get('tm_wet_on') == 1, 'an unassigned CC does nothing')
+-- learn: the next CC that comes in becomes the wet footswitch, and the learn turns itself off
+params:set('tm_midi_learn', 2)
+midi_in(1, 0xb0, 80, 127); midi_in(1, 0xb0, 80, 0)
+assert(params:get('tm_midi_wet') == 81 and params:get('tm_midi_learn') == 1, 'learned cc 80')
+assert(params:string('tm_midi_wet') == 'cc 80', params:string('tm_midi_wet'))
+assert(params:get('tm_wet_on') == 1, 'learning does not also tap')
+midi_in(1, 0xb0, 80, 127); advance(0.1); midi_in(1, 0xb0, 80, 0)
+assert(params:get('tm_wet_on') == 0, 'cc tap -> wet off')
+midi_in(1, 0xb0, 80, 127); advance(0.1); midi_in(1, 0xb0, 80, 127); advance(0.4)
+assert(params:get('tm_freeze') == 1, 'cc hold -> freeze (a resent 127 does not restart the hold)')
+midi_in(1, 0xb0, 80, 0); assert(params:get('tm_freeze') == 0, 'cc up -> unfreeze')
+assert(params:get('tm_wet_on') == 1, 'freezing turned the wet on (a hold is not a tap)')
+-- a note on the loop footswitch, learned from a note
+params:set('tm_midi_learn', 3)
+midi_in(1, 0x90, 36, 100)
+assert(params:get('tm_midi_loop') == 129 + 36 and params:string('tm_midi_loop'):find('^note '), params:string('tm_midi_loop'))
+midi_in(1, 0x80, 36, 0)
+local loop_was = params:get('tm_loop_on')
+midi_in(1, 0x90, 36, 100); advance(0.1); midi_in(1, 0x90, 36, 0) -- note on, then velocity-0 note on = off
+assert(params:get('tm_loop_on') == 1 - loop_was, 'note tap -> loop toggled')
+params:set('tm_latch', 1)
+midi_in(1, 0x90, 36, 100); advance(0.5); midi_in(1, 0x80, 36, 0)
+assert(params:get('tm_dub') == 1, 'latched note hold -> dub stays')
+midi_in(1, 0x90, 36, 100); advance(0.5); midi_in(1, 0x80, 36, 0)
+assert(params:get('tm_dub') == 0, 'second latched hold -> dub off')
+params:set('tm_latch', 0)
+-- channel filter, and only the chosen device
+params:set('tm_midi_ch', 3) -- channel 2
+local wet_was = params:get('tm_wet_on')
+midi_in(1, 0xb0, 80, 127); advance(0.1); midi_in(1, 0xb0, 80, 0)
+assert(params:get('tm_wet_on') == wet_was, 'channel 1 ignored when channel 2 is chosen')
+midi_in(1, 0xb1, 80, 127); advance(0.1); midi_in(1, 0xb1, 80, 0)
+assert(params:get('tm_wet_on') == 1 - wet_was, 'channel 2 taps')
+params:set('tm_midi_ch', 1)
+params:set('tm_midi_dev', 2)
+assert(devices[1].event == nil and devices[2].event ~= nil, 'moved to device 2')
+wet_was = params:get('tm_wet_on')
+midi_in(1, 0xb0, 80, 127); advance(0.1); midi_in(1, 0xb0, 80, 0)
+assert(params:get('tm_wet_on') == wet_was, 'the old device is not listened to')
+params:set('tm_midi_dev', 1)
+-- a key and the pedal on the same footswitch share one state: no double tap
+wet_was = params:get('tm_wet_on')
+key(2, 1); midi_in(1, 0xb0, 80, 127); advance(0.1); midi_in(1, 0xb0, 80, 0); key(2, 0)
+assert(params:get('tm_wet_on') == 1 - wet_was, 'key + pedal together tap once')
+-- the home page: E2 steps CLOCK, E3 turns MIX
+enc(1, -10)
+local c0, m0 = params:get('tm_clock'), params:get('tm_mix')
+enc(2, -1); enc(3, 5)
+assert(params:get('tm_clock') < c0 and params:get('tm_mix') > m0, 'home: E2 clock, E3 mix')
+redraw()
+print('midi footswitches + home ok')
+
 -- routing: both on, loop only -> wet input from loop only
 params:set('tm_routing', 3)
 local function last(cmd, k) local v; for _, m in ipairs(sent) do if m[1] == cmd and m[2] == k then v = m[3] end end return v end
@@ -230,7 +306,28 @@ key(2, 1); advance(0.1); key(2, 0)
 assert(state == nil, 'no global state leak')
 advance(2)
 params:set('tm_rt_clock', 0); advance(0.1)
-print('ramp ok (' .. n .. ' distinct clock rates)')
+-- the ramp follows the norns clock: one cycle per 'ramp beats', locked to the beat
+params:set('tm_rt_clock', 1); params:set('tm_bounce', 1)
+params:set('tm_ramp_sync', 2); params:set('tm_ramp_beats', 5) -- 4 beats = 2 s at 120 bpm
+local wraps, last_ph = 0, nil
+for _ = 1, 120 do -- 4 s
+  advance(1 / 30)
+  local ph = (clock.get_beats() % 4) / 4
+  if last_ph and ph < last_ph then wraps = wraps + 1 end
+  last_ph = ph
+end
+assert(wraps == 2, 'two 4-beat cycles in 4 s at 120 bpm: ' .. wraps)
+-- on RAMP, E2 sets the beats while synced; K1+E1 switches free/clock
+enc(1, -10); enc(1, 4)
+enc(2, 1); assert(params:get('tm_ramp_beats') == 6, 'E2 -> beats when synced')
+redraw()
+key(1, 1); enc(1, -1); key(1, 0)
+assert(params:get('tm_ramp_sync') == 1, 'K1+E1 -> free')
+local p0 = params:get('tm_ramp_period'); enc(2, 1)
+assert(params:get('tm_ramp_period') > p0, 'E2 -> period when free')
+redraw()
+params:set('tm_rt_clock', 0); params:set('tm_bounce', 0); advance(0.1)
+print('ramp ok (' .. n .. ' distinct clock rates; clock sync ok)')
 
 -- file source via fileselect: create a dummy path and cancel path
 enc(1, 10) -- SOURCE page
@@ -253,6 +350,7 @@ print('file source ok')
 params:set('tm_loop_clear', 1)
 cleanup()
 assert(math.abs(monitor - 1) < 1e-9, 'monitor restored to the system level (0 dB): ' .. monitor)
+assert(devices[1].event == nil, 'cleanup lets go of the MIDI device')
 print('cleanup ok')
 -- binary via encoder: direction sets, repeated detents don't flicker
 -- (core clears params between script loads; do the same before re-running init)
@@ -271,7 +369,7 @@ assert(params:get('tm_wet_on') == 0 and params:get('tm_loop_on') == 0, 'footswit
 assert(math.abs(monitor) < 1e-9, 'monitor muted after a restore')
 print('last settings ok')
 params:set('tm_bounce', 0)
-enc(1, -10); enc(1, 3) -- RAMP
+enc(1, -10); enc(1, 4) -- RAMP
 key(1, 1); enc(2, 1); enc(2, 1); enc(2, 1); key(1, 0)
 assert(params:get('tm_bounce') == 1, 'bounce on via E2 (alt)')
 key(1, 1); enc(2, -1); enc(2, -1); key(1, 0)
